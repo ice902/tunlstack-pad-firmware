@@ -15,12 +15,20 @@ The bootloader has no Windows driver of its own. dfu-util needs WinUSB bound
 to it, once per PC: ``install_driver`` runs the bundled qmk_driver_installer
 elevated (one administrator prompt) with a drivers.txt that lists only this
 bootloader.
+
+After a download the bootloader waits in dfuMANIFEST-WAIT-RESET and starts the
+new firmware only on a USB bus reset (or power-on). ``-R`` asks libusb for that
+reset, but with WinUSB libusb can only reset the pipes, so the pad stays in
+flashing mode until it is unplugged. ``finish_without_replug`` is the other way
+out: one administrator prompt re-runs this flasher as ``--cycle-port``, which
+resets the pad's USB port (usbport.py).
 """
 from __future__ import annotations
 
 import ctypes
 import os
 import subprocess
+import sys
 import time
 from ctypes import wintypes as wt
 from dataclasses import dataclass
@@ -44,6 +52,10 @@ DRIVER_MISSING = "missing"       # the installer isn't bundled
 ELEVATE_RAN = "ran"
 ELEVATE_DECLINED = "declined"
 ELEVATE_FAILED = "failed"
+
+FINISH_SENT = "sent"             # the port was reset; the new firmware should start
+FINISH_DECLINED = "declined"     # the administrator prompt was answered No
+FINISH_FAILED = "failed"         # refused or failed; the replug is still needed
 
 INSTALL_TIMEOUT_MS = 5 * 60 * 1000
 _ERROR_CANCELLED = 1223
@@ -194,3 +206,30 @@ def install_driver(installer: Optional[str] = None, drivers_txt: Optional[str] =
     if code != 0:
         return DriverResult(DRIVER_FAILED, ready, "the installer exited with code %s" % code)
     return DriverResult(DRIVER_INSTALLED, ready)
+
+
+def cycle_port_command(instance_id: str) -> Tuple[str, str, str]:
+    """(program, parameters, folder) that re-run this flasher as ``--cycle-port``
+    for the bootloader device ``instance_id``."""
+    args = ["--cycle-port", instance_id, "--expect", DFU_DEVICE]
+    if bundle.frozen():
+        return sys.executable, subprocess.list2cmdline(args), os.path.dirname(sys.executable)
+    return (sys.executable, subprocess.list2cmdline(["-m", "tunlpadflash"] + args),
+            str(bundle.base_dir()))
+
+
+def finish_without_replug(instance_id: str,
+                          elevate: Callable[[str, str, str], Tuple[str, Optional[int]]] = elevate,
+                          command: Callable[[str], Tuple[str, str, str]] = cycle_port_command
+                          ) -> str:
+    """One administrator prompt: reset the USB port the bootloader ``instance_id``
+    sits on, so it leaves dfuMANIFEST-WAIT-RESET and starts the new firmware.
+    FINISH_SENT | FINISH_DECLINED | FINISH_FAILED. The caller still waits for the
+    pad in normal mode, and asks for the replug when it doesn't come back."""
+    exe, params, cwd = command(instance_id)
+    status, code = elevate(exe, params, cwd)
+    if status == ELEVATE_DECLINED:
+        return FINISH_DECLINED
+    if status != ELEVATE_RAN or code != 0:
+        return FINISH_FAILED
+    return FINISH_SENT

@@ -86,6 +86,8 @@ class FakePorts:
         self.boot_result = ping.BOOT_SENT
         self.unreachable = set()                   # pad paths that can't be opened
         self.replug_returns = True
+        self.finish_result = kb16.FINISH_SENT      # what the KB16 port reset reports
+        self.finish_returns = True                 # ...and whether the pad then starts
         self.clock = 0.0
         self.key_holds = 0
         self.calls = []
@@ -177,6 +179,15 @@ class FakePorts:
         p = [p for p in self.pads if p.pad == "kb16" and p.mode == "bootloader"][0]
         p.write_image(path)
         return kb16.FlashResult(True, 1, "Download done.")
+
+    def kb16_finish(self, instance_id):
+        self.calls.append(("kb16_finish", instance_id))
+        if self.finish_result == kb16.FINISH_SENT and self.finish_returns:
+            for p in self.pads:
+                if p.pad == "kb16" and p.mode == "dark":
+                    p.mode = "app"
+                    p.app_ident = devices.OURS[p.pad] if p.firmware != "stock" else p.stock_ident
+        return self.finish_result
 
     def cv11_flash(self, path, drive):
         self.calls.append(("cv11_flash", path, drive))

@@ -7,6 +7,9 @@ Flash / Update
     picture) -> wait_bootloader -> [KB16: ensure_driver] -> backup (first flash
     of a stock pad only) -> identity_check -> write -> instruct_replug ->
     wait_app_mode -> verify (PING says "tunl") -> done
+    KB16 with ``try_no_replug``: write -> finish (one administrator prompt
+    resets the pad's USB port) -> verify when the pad comes back by itself,
+    else -> instruct_replug as above.
 Restore
     the same path with the original image, no backup, and verify = "stock".
 Finish (a pad found already in flashing mode at startup)
@@ -42,6 +45,7 @@ BOOT_WAIT_S = 20.0          # after the BOOT command
 ALREADY_WAIT_S = 10.0       # a pad that was already in flashing mode
 KEY_HOLD_WAIT_S = 180.0     # the person unplugs, holds, replugs
 APP_WAIT_S = 180.0          # after "unplug and plug it back in"
+FINISH_WAIT_S = 15.0        # after the KB16's USB port reset, before asking for a replug
 VERIFY_TRIES = 3
 
 NAME = {"kb16": "KB16", "cv11": "CV11"}
@@ -141,10 +145,12 @@ class Controller:
     lives as long as the controller: it is what anchors a flashing-mode device."""
 
     def __init__(self, ports: Any, on_step: Optional[Callable[[Step], None]] = None,
-                 confirm: Optional[Callable[[Step], bool]] = None) -> None:
+                 confirm: Optional[Callable[[Step], bool]] = None,
+                 try_no_replug: bool = False) -> None:
         self.ports = ports
         self.on_step = on_step or (lambda step: None)
         self.confirm = confirm or (lambda step: True)
+        self.try_no_replug = try_no_replug
         self.seen: set = set()
         self._last: Dict[str, Tuple[devices.Found, ping.Probe]] = {}
         self._retry: Optional[Tuple[_Run, str]] = None
@@ -250,7 +256,8 @@ class Controller:
             "instruct_key_hold": self._instruct_key_hold,
             "wait_bootloader": self._wait_bootloader, "ensure_driver": self._ensure_driver,
             "backup": self._backup, "identity_check": self._identity_check,
-            "write": self._write, "instruct_replug": self._instruct_replug,
+            "write": self._write, "finish": self._finish,
+            "instruct_replug": self._instruct_replug,
             "wait_app_mode": self._wait_app_mode, "verify": self._verify,
             "done": self._done,
         }
@@ -635,7 +642,31 @@ class Controller:
                             "while you plug it back in, and click Retry." % HOLD_SHORT[pad],
                             detail=res.error, force_key_hold=True)
         self._emit(run, Step("write", "Writing the firmware", "Written.", progress=1.0))
+        if pad == "kb16" and self.try_no_replug:
+            return "finish"
         return "instruct_replug"
+
+    def _finish(self, run: _Run) -> str:
+        """KB16: the new firmware starts only after a USB bus reset. One
+        administrator prompt resets the pad's USB port; the replug stays the way
+        out when that is declined or the pad doesn't come back."""
+        self._emit(run, Step("finish", "Starting the new firmware",
+                             "Windows will ask for permission. Click Yes. This restarts the "
+                             "pad's USB connection, so you don't need to unplug it."))
+        status = self.ports.kb16_finish(run.boot.path_or_drive)
+        if status != kb16.FINISH_SENT:
+            return "instruct_replug"
+        deadline = self.ports.monotonic() + FINISH_WAIT_S
+        want = devices.OURS[run.pad] if run.action != RESTORE else None
+        while True:
+            det = devices.classify(self.ports.scan(hid=True), seen=self.seen)
+            apps = [f for f in det.app(run.pad) if want is None or f.ident == want]
+            if apps:
+                run.after = apps[0]
+                return "verify"
+            if self.ports.monotonic() >= deadline:
+                return "instruct_replug"
+            self.ports.sleep(POLL_S)
 
     def _instruct_replug(self, run: _Run) -> str:
         self._emit(run, Step("instruct_replug", "Unplug your pad and plug it back in",
@@ -747,6 +778,9 @@ class RealPorts:
     def kb16_flash(self, path: str, on_attempt: Callable[[int, int], None]) -> kb16.FlashResult:
         return kb16.flash(path, dfu=self._dfu(), on_attempt=on_attempt,
                           locate=lambda: None)
+
+    def kb16_finish(self, instance_id: str) -> str:
+        return kb16.finish_without_replug(instance_id)
 
     def cv11_flash(self, path: str, drive: str) -> cv11.CopyResult:
         return cv11.flash(path, drive)

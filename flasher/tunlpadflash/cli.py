@@ -8,6 +8,13 @@
 --list only looks: it enumerates devices and sends each pad the PING command.
 --from writes a firmware file you name (after the same identity checks) and
 prints its SHA-256. It exists only here, never in the window.
+--try-no-replug (KB16, experimental): after writing, reset the pad's USB port
+through one administrator prompt instead of asking for a replug. The replug is
+still asked for when the pad doesn't come back.
+
+The flasher also runs itself, elevated, as ``--cycle-port <instance id> --expect
+VID:PID`` (hidden): that resets one USB port and exits 0 (reset), 3 (refused:
+not the expected device) or 4 (failed).
 
 Exit codes: 0 done, 1 failed (see the message), 2 bad arguments, 3 stopped
 for safety (wrong device; nothing written), 4 no pad found, 5 cancelled.
@@ -18,7 +25,7 @@ import argparse
 import sys
 from typing import Any, Callable, List, Optional
 
-from . import __version__, controller as C, devices, ping
+from . import __version__, controller as C, devices, ping, usbport
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -45,6 +52,11 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--update", action="store_true",
                       help="update a pad that already has TUNLstack's firmware")
     mode.add_argument("--restore", action="store_true", help="put the original firmware back")
+    mode.add_argument("--cycle-port", metavar="INSTANCE_ID", help=argparse.SUPPRESS)
+    ap.add_argument("--expect", metavar="VID:PID", help=argparse.SUPPRESS)
+    ap.add_argument("--try-no-replug", action="store_true",
+                    help="KB16, experimental: after writing, restart the pad's USB port "
+                         "(one administrator prompt) instead of asking for a replug")
     ap.add_argument("--pad", choices=("kb16", "cv11"), help="which pad, when both are plugged in")
     ap.add_argument("--yes", action="store_true", help="don't ask before writing")
     ap.add_argument("--from", dest="from_file", metavar="FILE",
@@ -113,6 +125,20 @@ def _list(ctl: C.Controller, out: Any) -> int:
     return EXIT_OK if survey.pads else EXIT_NO_PAD
 
 
+def _cycle_port(instance_id: str, expect: Optional[str], out: Any,
+                cycle: Optional[Callable[..., Any]] = None) -> int:
+    """The elevated half of ``kb16.finish_without_replug``: reset one USB port."""
+    try:
+        want = devices.parse_ident(expect) if expect else None
+    except ValueError:
+        return EXIT_USAGE
+    code, detail = (cycle or usbport.cycle_instance)(instance_id, want)
+    if out is not None:
+        out.write("cycle-port: %s\n" % detail)
+        out.flush()
+    return {usbport.CYCLED: EXIT_OK, usbport.REFUSED: EXIT_ABORTED}.get(code, usbport.FAILED)
+
+
 def _exit_code(result: C.Result) -> int:
     if result.outcome == C.DONE:
         return EXIT_OK
@@ -138,13 +164,16 @@ def main(argv: Optional[List[str]] = None, ports: Any = None, out: Any = None,
         args = _parser().parse_args(argv)
     except SystemExit as exc:
         return EXIT_USAGE if exc.code not in (0, None) else EXIT_OK
+    if args.cycle_port:
+        return _cycle_port(args.cycle_port, args.expect, out)
     if args.from_file and not args.restore:
         out.write("--from only goes with --restore.\n")
         return EXIT_USAGE
     if ports is None:
         ports = C.RealPorts(firmware_dir=args.firmware_dir, vendor_dir=args.vendor_dir)
     ctl = C.Controller(ports, on_step=lambda step: _print_step(out, step),
-                       confirm=_confirm_fn(args.yes, out, stdin))
+                       confirm=_confirm_fn(args.yes, out, stdin),
+                       try_no_replug=args.try_no_replug)
     if args.list:
         return _list(ctl, out)
     if args.flash:
