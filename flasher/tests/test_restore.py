@@ -1,0 +1,115 @@
+"""restore.py: where the original firmware comes from, and every refusal."""
+import hashlib
+import os
+from datetime import datetime
+
+import pytest
+from pathlib import Path
+
+from tunlpadflash import backup, restore
+
+T1 = datetime(2026, 10, 3, 14, 5, 9)
+
+
+def test_kb16_v2_hash_pinned():
+    name, sha = restore.KB16_STOCK["D010:1601"]
+    assert name == "kb16-01_v2.bin"
+    assert sha == "0d1f21580b81d88f0e9e4a1bb87ae5a7a96f72677d12864651b6a0624cccac01"
+    assert restore.KB16_STOCK["FEED:6060"] == ("kb16-01.bin", None)
+    assert restore.DOIO_BASE_URL == "https://wiki.keebmonkey.com/doiofirmware/"
+
+
+def _store(tmp_path, stock=None):
+    store = backup.BackupStore(tmp_path / "bk", clock=lambda: T1)
+    if stock:
+        store.backup_kb16(stock)
+    return store
+
+
+def test_kb16_restore_downloads_and_checks_the_hash(tmp_path, monkeypatch):
+    data = b"doio stock image"
+    monkeypatch.setitem(restore.KB16_STOCK, "D010:1601",
+                        ("kb16-01_v2.bin", hashlib.sha256(data).hexdigest()))
+    urls = []
+
+    def fetcher(url):
+        urls.append(url)
+        return data
+
+    img = restore.kb16_image(_store(tmp_path, "D010:1601"), str(tmp_path / "work"), fetcher)
+    assert urls == ["https://wiki.keebmonkey.com/doiofirmware/kb16-01_v2.bin"]
+    assert Path(img.path).read_bytes() == data
+    assert img.sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_kb16_restore_refuses_a_hash_mismatch(tmp_path):
+    work = tmp_path / "work"
+    with pytest.raises(restore.RestoreError) as err:
+        restore.kb16_image(_store(tmp_path, "D010:1601"), str(work), lambda url: b"not doio's")
+    assert "doesn't match" in str(err.value)
+    assert not err.value.retry
+    assert not work.exists() or os.listdir(work) == []
+
+
+def test_kb16_restore_unpinned_old_stock_refuses_before_downloading(tmp_path):
+    def fetcher(url):
+        raise AssertionError("must not download")
+
+    with pytest.raises(restore.RestoreError, match="FEED:6060"):
+        restore.kb16_image(_store(tmp_path, "FEED:6060"), str(tmp_path / "w"), fetcher)
+
+
+def test_kb16_restore_download_failure_is_retryable(tmp_path):
+    def fetcher(url):
+        raise OSError("no network")
+
+    with pytest.raises(restore.RestoreError) as err:
+        restore.kb16_image(_store(tmp_path, "D010:1601"), str(tmp_path / "w"), fetcher)
+    assert err.value.retry and "internet" in str(err.value)
+
+
+def test_kb16_restore_without_a_note(tmp_path):
+    with pytest.raises(restore.RestoreError, match="Nothing was written"):
+        restore.kb16_image(_store(tmp_path), str(tmp_path / "w"), lambda url: b"")
+
+
+def _cv11_backup(store, tmp_path, data, when):
+    store.clock = lambda: when
+    # bypass only-once to set up two backups of different ages
+    path = store._free_name("cv11-original", ".uf2")
+    store.folder.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    store._sidecar(path).write_text("%s  %s\n" % (hashlib.sha256(data).hexdigest(), path.name),
+                                    encoding="utf-8")
+    return str(path)
+
+
+def test_cv11_restore_uses_newest_backup_whose_hash_matches(tmp_path):
+    store = _store(tmp_path)
+    older = _cv11_backup(store, tmp_path, b"older", datetime(2026, 10, 1, 1, 1, 1))
+    newer = _cv11_backup(store, tmp_path, b"newer", datetime(2026, 10, 2, 1, 1, 1))
+    assert restore.cv11_image(store).path == newer
+    with open(newer, "wb") as fh:
+        fh.write(b"damaged")
+    img = restore.cv11_image(store)
+    assert img.path == older and img.sha256 == hashlib.sha256(b"older").hexdigest()
+
+
+def test_cv11_restore_without_backup(tmp_path):
+    with pytest.raises(restore.RestoreError, match="no backup"):
+        restore.cv11_image(_store(tmp_path))
+
+
+def test_file_image_checks_type(tmp_path):
+    uf2 = tmp_path / "mine.uf2"
+    uf2.write_bytes(b"UF2\n" + b"\0" * 508)
+    img = restore.file_image("cv11", str(uf2))
+    assert img.sha256 == hashlib.sha256(uf2.read_bytes()).hexdigest()
+    with pytest.raises(restore.RestoreError):
+        restore.file_image("kb16", str(uf2))                 # wrong extension for a KB16
+    bad = tmp_path / "bad.uf2"
+    bad.write_bytes(b"MZ not a uf2")
+    with pytest.raises(restore.RestoreError):
+        restore.file_image("cv11", str(bad))
+    with pytest.raises(restore.RestoreError):
+        restore.file_image("kb16", str(tmp_path / "missing.bin"))

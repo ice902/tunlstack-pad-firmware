@@ -1,0 +1,6 @@
+# pytest configuration only. The flasher is not an installable package: it runs
+# as `python -m tunlpadflash` from this folder, and the release freezes it into
+# one Windows program.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
