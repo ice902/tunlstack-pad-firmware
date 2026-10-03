@@ -2,7 +2,9 @@
 # that firmware.yml built for the same commit, and attach everything to a DRAFT
 # GitHub release.
 #
-# Inputs from firmware.yml (it must have run, and passed, for the tagged commit):
+# Inputs from firmware.yml (its run for this same tag must have passed; a tag
+# push's runs carry the tag as their branch, so a main/PR run of the same commit,
+# whose files are named "dev", is never taken):
 #   artifact "firmware"        tunlstack-kb16-<version>.bin,
 #                              tunlstack-cv11-<version>.uf2, SHA256SUMS.txt
 #   artifact "source-archive"  tunlstack-pad-firmware-<version>-source.tar.gz
@@ -48,6 +50,7 @@ jobs:
           $run = $null
           while ($true) {
             $runs = gh run list --workflow $env:FIRMWARE_WORKFLOW --commit $env:GITHUB_SHA `
+                      --branch $env:GITHUB_REF_NAME `
                       --json databaseId,status,conclusion --limit 20 | ConvertFrom-Json
             $ok = $runs | Where-Object { $_.status -eq "completed" -and $_.conclusion -eq "success" }
             if ($ok) { $run = @($ok)[0].databaseId; break }
