@@ -1,0 +1,165 @@
+# Firmware: build both pad firmware files in the QMK build container (pinned by
+# digest), build them again in a second, independent job, and fail unless both
+# builds give the same SHA-256s. Then pack the complete corresponding source and
+# prove it rebuilds the same files with no network.
+#
+# Artifacts (release.yml downloads "firmware" and "source-archive" by name):
+#   firmware          tunlstack-kb16-<version>.bin, tunlstack-cv11-<version>.uf2,
+#                     SHA256SUMS.txt, and the two linker maps
+#   source-archive    tunlstack-pad-firmware-<version>-source.tar.gz
+#   firmware-rebuild  the second build's SHA256SUMS.txt (for the compare job only)
+#
+# <version> is the tag without its leading "v" on a v* tag, otherwise "dev".
+#
+# The CV11 has no boot button: build/build.sh runs build/check_cv11_dfu_routes.py
+# after compiling and writes SHA256SUMS.txt only when both ways into the CV11's
+# bootloader are still there. The build job also runs the check's self-test,
+# which proves it refuses planted breaks.
+#
+# Container: ghcr.io/qmk/qmk_cli, digest resolved 2026-10-03 from :latest
+# (image created 2026-03-28; arm-none-eabi-gcc 15.2.0). The same digest is in
+# README.md ("Build it yourself"). Change both together.
+name: firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/qmk/qmk_cli@sha256:b7d7fa8fb4432b569931de5ad59098cb788f440ed61a62c5126746b71aee0f4a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v=dev; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Build both pads (checks the CV11's ways into its bootloader)
+        run: bash build/build.sh
+
+      - name: The CV11 check refuses planted breaks
+        run: python3 build/check_cv11_dfu_routes.py --self-test
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: firmware
+          path: |
+            build/out/tunlstack-kb16-*.bin
+            build/out/tunlstack-cv11-*.uf2
+            build/out/tunlstack-kb16-*.map
+            build/out/tunlstack-cv11-*.map
+            build/out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  rebuild:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/qmk/qmk_cli@sha256:b7d7fa8fb4432b569931de5ad59098cb788f440ed61a62c5126746b71aee0f4a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v=dev; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Build both pads again, from scratch
+        run: bash build/build.sh
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: firmware-rebuild
+          path: build/out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  compare:
+    needs: [build, rebuild]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: firmware
+          path: first
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: firmware-rebuild
+          path: second
+
+      - name: Both builds give the same files
+        run: |
+          (cd first && sha256sum -c SHA256SUMS.txt)
+          if ! cmp first/SHA256SUMS.txt second/SHA256SUMS.txt; then
+            diff first/SHA256SUMS.txt second/SHA256SUMS.txt || true
+            echo "::error::the two builds differ: the firmware build is not reproducible"
+            exit 1
+          fi
+          {
+            echo "### Firmware SHA-256 (two independent builds agree)"
+            echo '```'
+            cat first/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  source-archive:
+    needs: build
+    runs-on: ubuntu-24.04
+    container: ghcr.io/qmk/qmk_cli@sha256:b7d7fa8fb4432b569931de5ad59098cb788f440ed61a62c5126746b71aee0f4a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v="${GITHUB_REF_NAME#v}"; else v=dev; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Prepare QMK at the pin and build
+        run: bash build/build.sh
+
+      - name: Pack the complete source
+        run: bash build/source_archive.sh
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: firmware
+          path: ${{ runner.temp }}/released
+
+      - name: Rebuild from the archive alone, offline
+        # An unreachable proxy makes any network fetch fail instead of quietly working.
+        env:
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          RELEASED: ${{ runner.temp }}/released
+          REBUILD: ${{ runner.temp }}/rebuild
+        run: |
+          mkdir -p "$REBUILD"
+          tar -xzf "build/out/tunlstack-pad-firmware-$VERSION-source.tar.gz" -C "$REBUILD"
+          cd "$REBUILD/tunlstack-pad-firmware-$VERSION"
+          bash build/build.sh --offline qmk_firmware
+          if ! cmp build/out/SHA256SUMS.txt "$RELEASED/SHA256SUMS.txt"; then
+            diff build/out/SHA256SUMS.txt "$RELEASED/SHA256SUMS.txt" || true
+            echo "::error::the source archive does not rebuild the released firmware"
+            exit 1
+          fi
+          echo "The source archive rebuilds the same SHA256SUMS.txt offline." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: source-archive
+          path: build/out/tunlstack-pad-firmware-*-source.tar.gz
+          if-no-files-found: error
+          compression-level: 0

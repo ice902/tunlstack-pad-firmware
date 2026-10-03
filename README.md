@@ -109,15 +109,38 @@ one fixed commit:
 - QMK commit `96c3e85e59b1acfa0d43c32a224ba2b26123fe3d`, recorded in
   `build/qmk-pin.env`, with QMK's submodules at the commits QMK records
   (`git submodule update --init --recursive`).
-- Build container: `ghcr.io/qmk/qmk_cli@sha256:<container-digest>`
+- Build container:
+  `ghcr.io/qmk/qmk_cli@sha256:b7d7fa8fb4432b569931de5ad59098cb788f440ed61a62c5126746b71aee0f4a`
 
-**The build.** Run `build/build.sh` inside that container. It fetches QMK at the
-pinned commit, adds this repository's files, builds both firmware files into
-`build/out/`, and writes `build/out/SHA256SUMS.txt`. The build is meant to be
-reproducible: your `SHA256SUMS.txt` should match the one attached to the release.
+**The build.** Run `build/build.sh` inside that container, from a copy of this
+repository. With Docker:
 
-Each release also attaches a complete source archive (QMK at the pin with all its
-submodules, plus this repository) and the source code of the two programs the
+```
+docker run --rm -v "$PWD:/src" -w /src \
+  ghcr.io/qmk/qmk_cli@sha256:b7d7fa8fb4432b569931de5ad59098cb788f440ed61a62c5126746b71aee0f4a \
+  bash build/build.sh
+```
+
+It fetches QMK at the pinned commit (into `build/qmk_firmware`), adds this
+repository's files, builds both firmware files into `build/out/`, and writes
+`build/out/SHA256SUMS.txt`. The build is reproducible: your `SHA256SUMS.txt`
+matches the one attached to the release. Before writing it, the build checks
+that the CV11 firmware still has both ways into the pad's flashing mode (the CV11
+has no boot button), and stops if either is gone.
+
+Each release also attaches a complete source archive,
+`tunlstack-pad-firmware-<version>-source.tar.gz`: QMK at the pin with all its
+submodules and this repository's firmware already in place, plus this repository.
+It builds the same files with no internet connection, in the same container:
+
+```
+tar xzf tunlstack-pad-firmware-<version>-source.tar.gz
+cd tunlstack-pad-firmware-<version>
+bash build/build.sh --offline qmk_firmware
+```
+
+Set `VERSION=<version>` to name the output files as the release does (the default
+is `dev`). The release also attaches the source code of the two programs the
 flasher carries. See [`NOTICE.md`](NOTICE.md).
 
 **The flasher.** Its source is `flasher/` (Python 3.11, standard library only).

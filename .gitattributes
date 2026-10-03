@@ -4,6 +4,10 @@
 *.h text eol=lf
 *.spec text eol=lf
 *.yml text eol=lf
+# The firmware export and the build scripts are LF byte-for-byte: the private
+# export's --check compares bytes, and bash in the build container rejects CRLF.
+firmware/** text eol=lf
+build/** text eol=lf
 *.png binary
 *.ico binary
 # Byte-exact copy of the upstream QMK Toolbox line (LF): never converted on

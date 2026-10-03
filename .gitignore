@@ -1,4 +1,5 @@
 build/out/
+build/qmk_firmware/
 __pycache__/
 dist/
 *.spec.bak
