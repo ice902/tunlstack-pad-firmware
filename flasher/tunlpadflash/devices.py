@@ -39,10 +39,15 @@ RAW_USAGE_PAGE = 0xFF60
 RAW_USAGE = 0x61
 
 #: App-mode identities: (pad, vendor id, product id, usage page, usage).
-#: The same five the TUNLstack lighting engine probes; tests pin this literal.
+#: The same four the TUNLstack lighting engine probes; tests pin this literal.
+#:
+#: Never FEED:6060. DOIO's older KB16 firmware uses it, but it is QMK's
+#: placeholder id: countless hobby boards carry it, and DOIO's older images for
+#: its other boards (KB01-X, KB04, KB09, KB12, KB30, KB38, KB88) report the same
+#: id and the same USB strings ("qmkbuilder" / "DOIO"). Nothing tells a KB16
+#: apart, so a board on that id is ignored rather than flashed as a KB16.
 CANDIDATES: Tuple[Tuple[str, int, int, int, int], ...] = (
     ("kb16", 0xD010, 0x1601, 0xFF60, 0x61),   # DOIO KB16 rev2: stock VIA and ours
-    ("kb16", 0xFEED, 0x6060, 0xFF60, 0x61),   # DOIO KB16: older stock firmware
     ("cv11", 0x45D4, 0x1102, 0xFF60, 0x61),   # YMDK CV11: ours, and community Vial
     ("cv11", 0x45D4, 0x1101, 0xFF60, 0x61),   # YMDK CV11: stock
     ("cv11", 0x4D5D, 0x1101, 0xFF60, 0x61),   # YMDK CV11: stock, other vendor id

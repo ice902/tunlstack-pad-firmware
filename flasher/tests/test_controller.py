@@ -49,11 +49,16 @@ def test_stock_kb16_first_flash(tmp_path):
     assert key_hold.image == "kb16-hold" and "top-left" in key_hold.body
 
 
-def test_stock_kb16_old_firmware_records_feed_6060(tmp_path):
+def test_qmk_placeholder_board_is_never_flashed(tmp_path):
+    # FEED:6060 (QMK's placeholder id, also DOIO's old KB16 image) names no
+    # pad: no KB16 is found, no key-hold is asked for, nothing is written.
     ports, ctl, _ = make(tmp_path)
     ports.add("kb16", "stock", app_ident="FEED:6060")
-    assert ctl.run(C.FLASH).outcome == C.DONE
-    assert ports.backups.kb16_stock_id() == "FEED:6060"
+    res = ctl.run(C.FLASH)
+    assert res.outcome != C.DONE
+    assert res.step.id == "no_pad"
+    assert ports.written() == [] and ports.key_holds == 0
+    assert ports.backups.kb16_stock_id() is None
 
 
 def test_stock_cv11_first_flash_backs_up_current_uf2(tmp_path):

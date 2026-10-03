@@ -22,19 +22,34 @@ def usb(vid, pid, rev=None, service="", iid=None):
 # -- the app-mode identities ---------------------------------------------------
 
 def test_candidates_pinned_to_literal():
-    # The same five identities the TUNLstack engine probes, copied (never
+    # The same four identities the TUNLstack engine probes, copied (never
     # imported). A change here must be a deliberate change in both places.
     assert devices.CANDIDATES == (
         ("kb16", 0xD010, 0x1601, 0xFF60, 0x61),
-        ("kb16", 0xFEED, 0x6060, 0xFF60, 0x61),
         ("cv11", 0x45D4, 0x1102, 0xFF60, 0x61),
         ("cv11", 0x45D4, 0x1101, 0xFF60, 0x61),
         ("cv11", 0x4D5D, 0x1101, 0xFF60, 0x61),
     )
 
 
+def test_qmk_placeholder_id_is_no_candidate_and_anchors_nothing():
+    # FEED:6060 is QMK's placeholder id. DOIO's old KB16 image used it, but so
+    # do countless hobby boards and DOIO's other old images, with the same
+    # USB strings ("qmkbuilder" / "DOIO"), so nothing tells a KB16 apart.
+    # Seen in normal mode it must never let a KB16-style bootloader through:
+    # that would put KB16 firmware on whatever board it really is.
+    assert all(vid != 0xFEED for _pad, vid, _pid, _up, _u in devices.CANDIDATES)
+    snap = Snapshot(hid=(hid(0xFEED, 0x6060), hid(0xFEED, 0x6060, 1, 6)),
+                    usb=(usb(0x1EAF, 0x0003, 0x0201),))
+    det = devices.classify(snap)
+    assert det.found == () and det.app() == []
+    assert [(r.ident, r.mode, r.pad) for r in det.refused] == [
+        ("1EAF:0003", "bootloader", "kb16")]
+    assert det.refused[0].reason == devices.R_KB16_UNANCHORED
+
+
 @pytest.mark.parametrize("vid,pid,pad", [
-    (0xD010, 0x1601, "kb16"), (0xFEED, 0x6060, "kb16"),
+    (0xD010, 0x1601, "kb16"),
     (0x45D4, 0x1102, "cv11"), (0x45D4, 0x1101, "cv11"), (0x4D5D, 0x1101, "cv11"),
 ])
 def test_app_mode_candidates_found(vid, pid, pad):
