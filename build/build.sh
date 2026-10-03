@@ -152,7 +152,13 @@ cp .build/doio_kb16_rev2_tunl.map "$OUT/tunlstack-kb16-$VERSION.map"
 cp .build/ymdk_cv11_tunl.map "$OUT/tunlstack-cv11-$VERSION.map"
 
 # --- the CV11 has no boot button: refuse a build that lost a way into DFU -----
-python3 "$REPO/build/check_cv11_dfu_routes.py" --root "$REPO" --map "$OUT/tunlstack-cv11-$VERSION.map"
+# A refused CV11 file is deleted, so nobody copies it onto a pad by hand. The
+# map stays, to show what is missing.
+if ! python3 "$REPO/build/check_cv11_dfu_routes.py" --root "$REPO" \
+        --map "$OUT/tunlstack-cv11-$VERSION.map"; then
+    rm -f "$OUT/$CV11_UF2"
+    die "refused: $CV11_UF2 deleted, no SHA256SUMS.txt written"
+fi
 
 cd "$OUT"
 sha256sum "$KB16_BIN" "$CV11_UF2" > SHA256SUMS.txt
