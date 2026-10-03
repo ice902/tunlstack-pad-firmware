@@ -5,6 +5,10 @@ already in flashing mode (drive MT.KEY):
 
     python -m spike.quiet_copy --drive D:\\ --image ..\\build\\out\\tunlstack-cv11-dev.uf2
 
+or, from normal mode (TUNLstack's firmware on the pad, no other program using it):
+
+    python -m spike.quiet_copy --enter --image ..\\build\\out\\tunlstack-cv11-dev.uf2
+
 What it tests. The CV11's bootloader (a modified uf2-stm32f103 / DAPBoot) resets
 30 ms after the last UF2 block lands, with CMD_APP in its boot word, and on that
 path jumps straight into the application: no clock setup, no USB disconnect of
@@ -172,8 +176,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="python -m spike.quiet_copy")
-    ap.add_argument("--drive", required=True, help="the CV11's MT.KEY drive, e.g. D:\\")
+    ap.add_argument("--drive", help="the CV11's MT.KEY drive, e.g. D:\\ (default: find it)")
     ap.add_argument("--image", required=True)
+    ap.add_argument("--enter", action="store_true",
+                    help="first send the BOOT command to a CV11 running TUNLstack's "
+                         "firmware and wait for its MT.KEY drive")
     ap.add_argument("--watch", type=float, default=30.0)
     args = ap.parse_args(argv)
 
@@ -181,14 +188,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(line, flush=True)
 
     try:
-        info = cv11.read_info(args.drive)
-        if not devices.uf2_info_matches(info):
-            raise CopyError("%s is not the CV11's flashing-mode drive" % args.drive)
         with open(args.image, "rb") as fh:
             data = fh.read()
         n = check_image(data)
         say("image: %d UF2 blocks, %d bytes" % (n, len(data)))
-        quiet_copy(data, os.path.join(args.drive, DEST_NAME), say)
+        if args.enter:
+            path = cv11_raw_path()
+            if path is None:
+                raise CopyError("no CV11 (45D4:1102 raw HID) in normal mode")
+            probe = ping.probe(path, "cv11")
+            if probe.kind != ping.TUNL:
+                raise CopyError("the CV11 doesn't answer as TUNLstack's firmware (%s)"
+                                % probe.kind)
+            say("BOOT: %s" % ping.send_boot(path))
+            t0 = time.monotonic()
+            while cv11.find_uf2_volume() is None and time.monotonic() - t0 < 20.0:
+                time.sleep(0.2)
+            say("MT.KEY after %.1fs: %s" % (time.monotonic() - t0, cv11.find_uf2_volume()))
+        drive = args.drive or cv11.find_uf2_volume()
+        if drive is None:
+            raise CopyError("no CV11 flashing-mode drive")
+        if not devices.uf2_info_matches(cv11.read_info(drive)):
+            raise CopyError("%s is not the CV11's flashing-mode drive" % drive)
+        quiet_copy(data, os.path.join(drive, DEST_NAME), say)
     except CopyError as exc:
         say("refused: %s" % exc)
         return 3
