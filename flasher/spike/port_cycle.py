@@ -52,7 +52,7 @@ PAD_IDS = {
 #: (Device Descriptor Request Failed)"). The KB16 stays enumerated as 1EAF:0003.
 FAILED_FALLBACK = ("cv11",)
 APP_IDS = {"cv11": ((0x45D4, 0x1102), (0x45D4, 0x1101), (0x4D5D, 0x1101)),
-           "kb16": ((0xD010, 0x1601), (0xFEED, 0x6060))}
+           "kb16": ((0xD010, 0x1601),)}
 CONNECTION_STATUS = {0: "NoDeviceConnected", 1: "DeviceConnected",
                      2: "DeviceFailedEnumeration", 3: "DeviceGeneralFailure",
                      4: "DeviceCausedOvercurrent", 5: "DeviceNotEnoughPower",
