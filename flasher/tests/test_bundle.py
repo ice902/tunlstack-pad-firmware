@@ -48,3 +48,29 @@ def test_source_layout_defaults():
     assert bundle.vendor_dir().name == "vendor"
     assert bundle.firmware_dir().parts[-2:] == ("build", "out")
     assert bundle.drivers_txt().endswith("drivers.txt")
+
+
+def test_programs_found_flat_or_in_bin(tmp_path):
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    (flat / "dfu-util.exe").write_bytes(b"MZ")
+    (flat / "qmk_driver_installer.exe").write_bytes(b"MZ")
+    assert bundle.dfu_util(str(flat)) == str(flat / "dfu-util.exe")
+    assert bundle.driver_installer(str(flat)) == str(flat / "qmk_driver_installer.exe")
+    src = tmp_path / "src"
+    (src / "bin").mkdir(parents=True)
+    (src / "bin" / "dfu-util.exe").write_bytes(b"MZ")
+    (src / "bin" / "qmk_driver_installer.exe").write_bytes(b"MZ")
+    assert bundle.dfu_util(str(src)) == str(src / "bin" / "dfu-util.exe")
+    assert bundle.driver_installer(str(src)) == str(src / "bin" / "qmk_driver_installer.exe")
+    assert bundle.drivers_txt(str(src)) == str(src / "drivers.txt")
+
+
+def test_no_installer_anywhere(tmp_path):
+    assert bundle.driver_installer(str(tmp_path)) is None
+
+
+def test_assets_beside_vendor():
+    assert bundle.assets_dir().parent == bundle.vendor_dir().parent
+    assert (bundle.assets_dir() / "kb16-hold.png").is_file()
+    assert (bundle.assets_dir() / "cv11-hold.png").is_file()

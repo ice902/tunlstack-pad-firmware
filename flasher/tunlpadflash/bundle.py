@@ -6,9 +6,13 @@ folder:
                 SHA256SUMS.txt
     vendor/     dfu-util.exe (+ its DLL), qmk_driver_installer.exe, drivers.txt
 
-From source, ``vendor/`` is flasher/vendor and the firmware folder is the
-build output, build/out. Both can be overridden (the CLI's --firmware-dir and
---vendor-dir).
+From source, ``vendor/`` is flasher/vendor (drivers.txt) with the two programs
+in flasher/vendor/bin (downloaded by flasher/vendor/fetch_vendor.py), and the
+firmware folder is the build output, build/out. Both can be overridden (the
+CLI's --firmware-dir and --vendor-dir); a program is looked for in the vendor
+folder itself first, then in its bin/ subfolder.
+
+``assets/`` (the key-hold pictures) sits beside ``vendor/`` in both layouts.
 
 A firmware file is used only when its SHA-256 equals the one SHA256SUMS.txt
 lists for it.
@@ -65,16 +69,24 @@ def firmware_dir(override: Optional[str] = None) -> Path:
     return base_dir().parent / "build" / "out"
 
 
+def assets_dir() -> Path:
+    return base_dir() / "assets"
+
+
+def _program(name: str, vendor: Optional[str]) -> Optional[str]:
+    root = vendor_dir(vendor)
+    for candidate in (root / name, root / "bin" / name):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def dfu_util(vendor: Optional[str] = None) -> Optional[str]:
-    bundled = vendor_dir(vendor) / "dfu-util.exe"
-    if bundled.is_file():
-        return str(bundled)
-    return shutil.which("dfu-util")
+    return _program("dfu-util.exe", vendor) or shutil.which("dfu-util")
 
 
 def driver_installer(vendor: Optional[str] = None) -> Optional[str]:
-    bundled = vendor_dir(vendor) / "qmk_driver_installer.exe"
-    return str(bundled) if bundled.is_file() else None
+    return _program("qmk_driver_installer.exe", vendor)
 
 
 def drivers_txt(vendor: Optional[str] = None) -> str:

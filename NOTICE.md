@@ -124,7 +124,7 @@ exact versions bundled, is attached to each release.
 - What: the language runtime frozen into the flasher, with the parts of the standard
   library the flasher uses.
 - Upstream: https://www.python.org
-- Version: `<pinned in Task 22>`
+- Version: `3.11.9` (64-bit, the python.org build)
 - Licence: Python Software Foundation License Version 2 (PSF-2.0). The licences of
   the libraries Python itself ships with are listed at
   https://docs.python.org/3/license.html
@@ -133,14 +133,14 @@ exact versions bundled, is attached to each release.
 
 - What: the toolkit that draws the flasher's window.
 - Upstream: https://www.tcl.tk
-- Version: `<pinned in Task 22>`
+- Version: `8.6.12` (the copy Python 3.11.9 ships with)
 - Licence: the Tcl/Tk license (BSD-style).
 
 ### PyInstaller
 
 - What: freezes the Python program into one `.exe`.
 - Upstream: https://pyinstaller.org (source: https://github.com/pyinstaller/pyinstaller)
-- Version: `<pinned in Task 22>`
+- Version: `6.19.0`
 - Licence: GPL-2.0-or-later with the PyInstaller Bootloader Exception for the
   bootloader and loader files embedded in the program (the exception allows
   distributing the frozen program on its own terms). The run-time hooks embedded in
@@ -150,15 +150,29 @@ exact versions bundled, is attached to each release.
 
 - What: writes the KB16 firmware while the pad is in flashing mode.
 - Upstream: https://dfu-util.sourceforge.net
-- Version: `<pinned in Task 22>`
-- SHA-256 of the bundled program: `<pinned in Task 22>`
+- Version: `0.11`, the project's own Windows build (64-bit `win64/dfu-util.exe`)
+- Downloaded from:
+  https://dfu-util.sourceforge.net/releases/dfu-util-0.11-binaries.tar.xz
+  (SHA-256 `6450de30a7dcd8d8c1273f43f0b153f054fd24d85f7f38296b1ad8edbd2ddb25`)
+- SHA-256 of the bundled program (`dfu-util.exe`):
+  `4c3242657d492bff4220ce412dbf55de1564bc3cb1508f0bb2ffd4decb47ffb7`
+- Source code: https://dfu-util.sourceforge.net/releases/dfu-util-0.11.tar.gz
+  (SHA-256 `b4b53ba21a82ef7e3d4c47df2952adf5fa494f499b6b0b57c58c5d04ae8ff19e`)
 - Licence: GPL-2.0-or-later.
 
 ### libusb
 
 - What: the USB library dfu-util uses.
 - Upstream: https://libusb.info (source: https://github.com/libusb/libusb)
-- Version: `<pinned in Task 22>`
+- Version: the `libusb-1.0.dll` that comes with dfu-util 0.11's Windows build, built
+  from libusb commit `1a906274a66dd58bf81836db1306902d4a7dc185`
+  (`v1.0.24-66-g1a90627`, the commit that build's notes name; the DLL reports
+  version 1.0.24.11650). It is a separate file next to `dfu-util.exe`, so it can be
+  replaced.
+- SHA-256 of the bundled `libusb-1.0.dll`:
+  `3c3c1f47c8040d841a940218874bcf88a47e24f58a115a6baff0869d2532fb8e`
+- Source code: https://github.com/libusb/libusb/archive/1a906274a66dd58bf81836db1306902d4a7dc185.tar.gz
+  (SHA-256 `9c95417c6dfafa883798fa8f6a0f726581573952c2293fa7b6c4252f38afbc37`)
 - Licence: LGPL-2.1-or-later.
 
 ### qmk_driver_installer
@@ -167,16 +181,28 @@ exact versions bundled, is attached to each release.
   prompt). The flasher gives it a driver list holding only the KB16 bootloader
   (`1EAF:0003`).
 - Upstream: https://github.com/qmk/qmk_driver_installer
-- Version: `<pinned in Task 22>`
-- SHA-256 of the bundled program: `<pinned in Task 22>`
-- Licence: GPL-3.0.
+- Version: release `v1.01` (tag commit `8993377d672d66dcd18b2609ddce7cbca4f77352`)
+- Downloaded from:
+  https://github.com/qmk/qmk_driver_installer/releases/download/v1.01/qmk_driver_installer.exe
+- SHA-256 of the bundled program (`qmk_driver_installer.exe`):
+  `ccd78a40e3db74a189f42e3eab93463ef6c214c4f928b586992d70863b094431`
+- Source code: https://github.com/qmk/qmk_driver_installer/archive/refs/tags/v1.01.tar.gz
+  (SHA-256 `7c53c5e5248cc8416ed0a74c6a66a1b1ad471810b8509c8023dd85e0930d24e3`)
+- Licence: the program's own source file (`qmk_installer/qmk_installer.c`) and
+  libwdi are LGPL-3.0-or-later; the repository also carries the GPL-3.0 text
+  (`COPYING`) that covers libwdi's sample programs. Both texts are in the source
+  code above.
 
 ### libwdi
 
 - What: the Windows driver-installation library inside `qmk_driver_installer`.
 - Upstream: https://github.com/pbatard/libwdi
-- Version: `<pinned in Task 22>`
-- Licence: LGPL-3.0.
+- Version: `1.2.5` (the copy inside qmk_driver_installer v1.01, per its `configure.ac`)
+- Licence: LGPL-3.0-or-later.
+- libwdi carries the driver packages it can install: WinUSB (with Microsoft's
+  WinUSB and WDF co-installers, which Microsoft allows to be redistributed),
+  libusb-win32 `1.2.6.0` and libusbK `3.0.7.0`. The flasher only ever asks for
+  WinUSB. Their licence files are in the qmk_driver_installer source code above.
 
 ## Not included
 

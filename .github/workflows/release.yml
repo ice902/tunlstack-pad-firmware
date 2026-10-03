@@ -1,0 +1,116 @@
+# Release: on a version tag, build TUNLstack-Pad-Flasher.exe around the firmware
+# that firmware.yml built for the same commit, and attach everything to a DRAFT
+# GitHub release.
+#
+# Inputs from firmware.yml (it must have run, and passed, for the tagged commit):
+#   artifact "firmware"        tunlstack-kb16-<version>.bin,
+#                              tunlstack-cv11-<version>.uf2, SHA256SUMS.txt
+#   artifact "source-archive"  tunlstack-pad-firmware-<version>-source.tar.gz
+#
+# The release stays a draft. Before publishing it, on a Windows PC with current
+# Windows Defender signatures:
+#   & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 `
+#       -File TUNLstack-Pad-Flasher.exe -DisableRemediation
+# must report "found no threats". A detection holds the release and goes to
+# Microsoft as a false-positive submission.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write     # create the draft release
+  actions: read       # find and download firmware.yml's artifacts
+
+env:
+  PYTHON_VERSION: "3.11.9"
+  PYINSTALLER_VERSION: "6.19.0"
+  PYTEST_VERSION: "9.0.3"
+  FIRMWARE_WORKFLOW: firmware.yml
+  FIRMWARE_WAIT_MINUTES: "60"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Wait for firmware.yml on this commit, then download its files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $deadline = (Get-Date).AddMinutes([int]$env:FIRMWARE_WAIT_MINUTES)
+          $run = $null
+          while ($true) {
+            $runs = gh run list --workflow $env:FIRMWARE_WORKFLOW --commit $env:GITHUB_SHA `
+                      --json databaseId,status,conclusion --limit 20 | ConvertFrom-Json
+            $ok = $runs | Where-Object { $_.status -eq "completed" -and $_.conclusion -eq "success" }
+            if ($ok) { $run = @($ok)[0].databaseId; break }
+            $failed = $runs | Where-Object { $_.status -eq "completed" -and $_.conclusion -ne "success" }
+            $pending = $runs | Where-Object { $_.status -ne "completed" }
+            if ($failed -and -not $pending) { throw "firmware.yml failed for $env:GITHUB_SHA" }
+            if ((Get-Date) -gt $deadline) { throw "no successful firmware.yml run for $env:GITHUB_SHA" }
+            Start-Sleep -Seconds 30
+          }
+          gh run download $run --name firmware --dir build/out
+          gh run download $run --name source-archive --dir release-extra
+          Get-ChildItem build/out, release-extra | Format-Table Name, Length
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Bundled programs and their source code, pinned by SHA-256
+        run: python flasher/vendor/fetch_vendor.py
+
+      - name: Build tools
+        run: |
+          python -m pip install --disable-pip-version-check `
+            "pyinstaller==$env:PYINSTALLER_VERSION" "pytest==$env:PYTEST_VERSION"
+          python -c "import sys, tkinter; print(sys.version); print('Tk', tkinter.Tcl().call('info', 'patchlevel'))"
+
+      - name: Flasher tests
+        run: python -m pytest flasher/tests -q -p no:cacheprovider
+
+      - name: Build TUNLstack-Pad-Flasher.exe
+        env:
+          TUNLPADFLASH_RELEASE: "1"   # refuse unless programs + both firmware files match
+        run: python -m PyInstaller flasher/tunlpadflash.spec --noconfirm --distpath flasher/dist --workpath flasher/build
+
+      - name: Smoke the program
+        run: |
+          $out = & flasher/dist/TUNLstack-Pad-Flasher.exe --version | Out-String
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch "tunlpadflash") { throw "--version failed: $out" }
+          $out
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @("flasher/dist/TUNLstack-Pad-Flasher.exe", "build/out/SHA256SUMS.txt")
+          $assets += (Get-ChildItem build/out -Filter "tunlstack-kb16-*.bin").FullName
+          $assets += (Get-ChildItem build/out -Filter "tunlstack-cv11-*.uf2").FullName
+          $assets += (Get-ChildItem release-extra -Filter "*-source.tar.gz").FullName
+          $assets += (Get-ChildItem flasher/vendor/src -Filter "*.tar.gz").FullName
+          $assets += @("LICENSE", "NOTICE.md")
+          $exeSha = (Get-FileHash flasher/dist/TUNLstack-Pad-Flasher.exe -Algorithm SHA256).Hash.ToLower()
+          $notes = @(
+            "TUNLstack pad firmware $tag for the DOIO KB16 (rev2) and the YMDK CV11.",
+            "",
+            "Download TUNLstack-Pad-Flasher.exe and follow the steps in the README.",
+            "",
+            "SHA-256 of TUNLstack-Pad-Flasher.exe: $exeSha",
+            "Firmware SHA-256s: SHA256SUMS.txt. Complete source: the -source.tar.gz archive,",
+            "plus the source code of dfu-util, libusb and qmk_driver_installer (see NOTICE.md)."
+          ) -join "`n"
+          $flags = @("--draft", "--verify-tag", "--title", "TUNLstack pad firmware $tag", "--notes", $notes)
+          if ($tag -match "-") { $flags += "--prerelease" }
+          gh release create $tag @flags @assets
+          "Draft release $tag created. Run the Windows Defender check on the exe before publishing." >> $env:GITHUB_STEP_SUMMARY

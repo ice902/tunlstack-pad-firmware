@@ -2,3 +2,11 @@
 *.env text eol=lf
 *.py text eol=lf
 *.h text eol=lf
+*.spec text eol=lf
+*.yml text eol=lf
+*.png binary
+*.ico binary
+# Byte-exact copy of the upstream QMK Toolbox line (LF): never converted on
+# checkout, whatever core.autocrlf says. qmk_driver_installer reads it in text
+# mode, so the line ending is not what matters; stability is.
+flasher/vendor/drivers.txt -text

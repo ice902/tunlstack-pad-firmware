@@ -9,9 +9,13 @@ import pytest
 FLASHER = Path(__file__).resolve().parents[1]
 PACKAGE = FLASHER / "tunlpadflash"
 SOURCES = sorted(PACKAGE.glob("*.py"))
+# Generated and downloaded folders (git-ignored) hold build logs and upstream
+# files, not our sources.
+GENERATED = (("build",), ("dist",), ("vendor", "bin"), ("vendor", "src"))
 ALL_TEXT = sorted(p for p in FLASHER.rglob("*")
-                  if p.is_file() and p.suffix in (".py", ".txt", ".toml", ".md")
-                  and "__pycache__" not in p.parts)
+                  if p.is_file() and p.suffix in (".py", ".txt", ".toml", ".md", ".spec")
+                  and "__pycache__" not in p.parts
+                  and not any(p.relative_to(FLASHER).parts[:len(g)] == g for g in GENERATED))
 
 
 def _tree(path):

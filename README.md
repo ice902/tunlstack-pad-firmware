@@ -120,6 +120,16 @@ Each release also attaches a complete source archive (QMK at the pin with all it
 submodules, plus this repository) and the source code of the two programs the
 flasher carries. See [`NOTICE.md`](NOTICE.md).
 
+**The flasher.** Its source is `flasher/` (Python 3.11, standard library only).
+`python flasher/vendor/fetch_vendor.py` downloads the two programs it carries
+(dfu-util and `qmk_driver_installer`) and their source code from their official
+release pages, refusing any file whose SHA-256 differs from the pins in
+[`NOTICE.md`](NOTICE.md). `python -m PyInstaller flasher/tunlpadflash.spec` then
+builds `TUNLstack-Pad-Flasher.exe`, with the firmware files from `build/out/`
+inside. From a checkout, `python -m tunlpadflash` (run in `flasher/`) opens the
+same window, and `python -m tunlpadflash --list` lists your pads from the command
+line.
+
 **Installing your own build.** Neither pad's flashing mode checks for a signature,
 so it accepts firmware you build yourself.
 

@@ -2,3 +2,6 @@ build/out/
 __pycache__/
 dist/
 *.spec.bak
+flasher/vendor/bin/
+flasher/vendor/src/
+flasher/build/
