@@ -541,6 +541,74 @@ def test_startup_interrupted_restore_choice(tmp_path):
     assert pad.firmware == "stock"
 
 
+def _timed_out_cv11_flash(tmp_path):
+    """rc2 sitting: a CV11 flash ran out its 180 s at "Your pad didn't come
+    back", leaving the note at "written"; the pad came back later by itself."""
+    ports, ctl, steps = make(tmp_path)
+    pad = ports.add("cv11", "stock")
+    ports.replug_returns = False
+    res = ctl.run(C.FLASH)
+    assert res.step.id == "no_return"
+    assert ports.journal.read()["written"] is True
+    from tunlpadflash import devices
+    pad.mode, pad.app_ident = "app", devices.OURS["cv11"]   # replugged later
+    return ports, ctl, pad
+
+
+def test_a_note_whose_pad_is_back_in_normal_mode_is_forgotten_at_startup(tmp_path):
+    ports, _, pad = _timed_out_cv11_flash(tmp_path)
+    ctl = C.Controller(ports, on_step=ports.react)      # the flasher opened again
+    assert ctl.startup().id == "ready"
+    assert ports.journal.read() is None
+    # A later job leaves the pad in flashing mode (MT.KEY): no "a flash didn't
+    # finish" offer for the old one, which did.
+    pad.mode = "bootloader"
+    step = ctl.startup()
+    assert step.id == "bootloader_unknown" and step.actions == ()
+
+
+def test_a_timed_out_flash_never_seen_back_is_still_offered_finish(tmp_path):
+    # Not seen in normal mode since: the note may be all that identifies it.
+    ports, ctl, pad = _timed_out_cv11_flash(tmp_path)
+    note = ports.journal.read()
+    pad.mode = "bootloader"
+    assert ports.journal.read() == note
+    assert ctl.startup().id == "interrupted"            # still offered while it IS stuck
+
+
+def test_a_flow_that_finds_the_pad_in_normal_mode_forgets_an_old_note(tmp_path):
+    # The command line never runs startup: the flow's own detect forgets it.
+    ports, ctl, pad = _timed_out_cv11_flash(tmp_path)
+    ctl.confirm = lambda step: False
+    res = ctl.run(C.UPDATE)
+    assert res.outcome == C.DECLINED and len(ports.written()) == 1   # the old flash's
+    assert ports.journal.read() is None
+    pad.mode = "bootloader"                              # whatever happens next
+    res = ctl.run(C.RESTORE, "cv11")
+    assert res.step.id == "in_flashing_mode"            # never resumed from the old note
+
+
+def test_a_note_for_a_pad_still_in_flashing_mode_is_kept(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    ports.add("cv11", "stock").mode = "bootloader"
+    ports.add("kb16", "tunl")                            # another pad, working normally
+    ports.journal.write({"pad": "cv11", "action": "flash", "app_ident": "45D4:1101"})
+    assert ctl.startup().id == "interrupted"
+    assert ports.journal.read()["pad"] == "cv11"
+
+
+def test_a_note_for_another_kind_of_pad_is_kept(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    ports.add("cv11", "tunl")
+    ports.journal.write({"pad": "kb16", "action": "flash", "app_ident": "D010:1601",
+                         "written": True})
+    assert ctl.startup().id == "ready"
+    assert ports.journal.read()["pad"] == "kb16"
+    ctl.confirm = lambda step: False
+    ctl.run(C.UPDATE, "cv11")
+    assert ports.journal.read()["pad"] == "kb16"
+
+
 def test_startup_pad_in_flashing_mode_without_note_is_not_touched(tmp_path):
     ports, ctl, _ = make(tmp_path)
     ports.add("cv11", "stock").mode = "bootloader"

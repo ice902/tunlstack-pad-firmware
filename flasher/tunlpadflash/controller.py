@@ -23,6 +23,11 @@ Finish (a pad found already in flashing mode at startup)
     a flow that would write something else (Restore original over a written
     flash, or the reverse) stops at "finish_first" with nothing written and
     the note kept, and a retry that finds it there finishes it.
+    The note is forgotten once its pad is seen working in normal mode with no
+    device of its kind in flashing mode (at startup, or when a flow finds the
+    pad): that flash is over, however it ended (e.g. "didn't come back", the
+    pad replugged later), and the note must not anchor a later flashing-mode
+    device or offer to finish a flash that isn't there.
 
 Safety, in the order it applies:
 * the pad is identified in normal mode before it is asked into flashing mode;
@@ -249,6 +254,9 @@ class Controller:
                 "and plug it back in without holding anything. Then click Retry.",
                 can_retry=True))
         apps = [s for s in survey.pads if s.found.mode == devices.APP]
+        # Nothing in flashing mode: a note whose pad is back in normal mode is over.
+        if not det.refused_bootloaders():
+            self._forget_finished_note({s.found.pad for s in apps})
         if not apps:
             if det.refused:
                 return self._emit(None, Step(
@@ -279,6 +287,12 @@ class Controller:
                              % FULL_NAME[pad])
         return self._emit(None, Step("ready", "Ready", "\n".join(lines), can_retry=True,
                                      actions=tuple(actions)))
+
+    def _forget_finished_note(self, pads_in_normal_mode: Any) -> None:
+        """Called only when no device of the note's kind is in flashing mode."""
+        note = self.ports.journal.read()
+        if note and note.get("pad") in pads_in_normal_mode:
+            self.ports.journal.clear()
 
     # -- running a flow ------------------------------------------------------
 
@@ -422,6 +436,8 @@ class Controller:
                         "Another device (%s) is already in flashing mode, and the flasher "
                         "couldn't tell it apart from your %s. Unplug it, then click Retry. %s"
                         % (others[0].ident, NAME[app.pad], UNCHANGED))
+        # This pad is in normal mode and nothing of its kind is in flashing mode.
+        self._forget_finished_note({app.pad})
         run.pad = app.pad
         run.app = app
         self.seen.add(app.pad)
