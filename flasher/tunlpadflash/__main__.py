@@ -24,6 +24,8 @@ import traceback
 from ctypes import wintypes as wt
 from typing import Any, Callable, Dict, List, Optional
 
+from . import supportlog
+
 _ATTACH_PARENT_PROCESS = 0xFFFFFFFF
 _TH32CS_SNAPPROCESS = 0x00000002
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
@@ -174,14 +176,24 @@ def _report_crash(exc: BaseException) -> None:
 def run(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     if args:
-        if not any(a.split("=", 1)[0] in _HIDDEN for a in args):
-            borrow_console()
+        hidden = any(a.split("=", 1)[0] in _HIDDEN for a in args)
+        if not hidden:
+            # (The elevated helpers log nothing: the flasher logs what they report.)
+            supportlog.write("start", "%s; command line: %s" % (supportlog.versions(),
+                                                                 " ".join(args)))
+            supportlog.write("output", borrow_console())
         from .cli import main
         try:
-            return main(args)
+            code = main(args)
         except Exception as exc:  # noqa: BLE001 - an exit code, never an error box
+            if not hidden:
+                supportlog.write("error", supportlog.describe(exc))
             _report_crash(exc)
-            return EXIT_FAILED
+            code = EXIT_FAILED
+        if not hidden:
+            supportlog.write("exit", code)
+        return code
+    supportlog.write("start", "%s; window" % supportlog.versions())
     from .ui import main as window
     return window()
 

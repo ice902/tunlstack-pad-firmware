@@ -108,6 +108,9 @@ After restoring, your pad works with VIA or Vial as it did before.
   software flags this.
 - **The keys do not light up.** Make sure TUNLstack is running. Unplug the pad and
   plug it back in once.
+- **Asking for help.** The flasher keeps a short log of what it did, `flasher.log`,
+  in `%LOCALAPPDATA%\TUNLstack Pad Flasher`. It holds no file paths and no user
+  name. Attach it when you ask for help.
 
 ## Build it yourself
 
@@ -163,7 +166,9 @@ release pages, refusing any file whose SHA-256 differs from the pins in
 builds `TUNLstack-Pad-Flasher.exe`, with the firmware files from `build/out/`
 inside. From a checkout, `python -m tunlpadflash` (run in `flasher/`) opens the
 same window, and `python -m tunlpadflash --list` lists your pads from the command
-line.
+line. The program takes the same arguments (`TUNLstack-Pad-Flasher.exe --list`);
+started that way without a terminal, it writes its output to
+`last-command-output.txt` in `%LOCALAPPDATA%\TUNLstack Pad Flasher`.
 
 **Installing your own build.** Neither pad's flashing mode checks for a signature,
 so it accepts firmware you build yourself.

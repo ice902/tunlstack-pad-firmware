@@ -4,7 +4,7 @@ backup/journal files under a temp folder. No hardware, no helper programs."""
 import os
 from datetime import datetime
 
-from tunlpadflash import backup, bundle, cv11, devices, kb16, ping, restore
+from tunlpadflash import backup, bundle, cv11, devices, kb16, ping, restore, supportlog
 from tunlpadflash.devices import Snapshot, UsbDevice, Volume
 
 GOOD_INFO = "UF2 Bootloader v2.1.1-dirty\nModel: MT KB\nBoard-ID: STM32F103-blue-pill-v0\n"
@@ -105,6 +105,7 @@ class FakePorts:
                                           legacy=[self.legacy_backup_folder])
         self.journal = backup.Journal(os.path.join(self.tmp, "state", "in-progress.json"),
                                       clock=lambda: 1000.0 + self.clock)
+        self.log = supportlog.Log(os.path.join(self.tmp, "state", supportlog.LOG_NAME))
         fw = os.path.join(self.tmp, "fw")
         os.makedirs(fw)
         self.images = {}

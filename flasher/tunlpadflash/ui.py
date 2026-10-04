@@ -22,7 +22,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import __version__, bundle
+from . import __version__, bundle, supportlog
 from . import controller as C
 
 APP_TITLE = "TUNLstack Pad Flasher"
@@ -486,6 +486,7 @@ class Window:
             else:
                 self.ctl.run(action, pad)
         except Exception as exc:  # noqa: BLE001 - an OS surprise outside a flow
+            self.ctl.log("error", supportlog.describe(exc))
             self.events.put(("step", (C.Step(
                 "error", "Something went wrong",
                 "Unplug the pad, plug it back in, and click Retry.", can_retry=True,

@@ -38,6 +38,8 @@ Safety, in the order it applies:
 
 All hardware and disk access goes through ``ports`` (``RealPorts`` below; the
 tests pass fakes), and all waiting through ``ports.sleep`` / ``ports.monotonic``.
+Jobs, steps, results and errors go to ``ports.log`` (supportlog.py) when the
+ports have one.
 """
 from __future__ import annotations
 
@@ -48,7 +50,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import adminhelper, backup, bundle, cv11, devices, kb16, ping, restore
+from . import adminhelper, backup, bundle, cv11, devices, kb16, ping, restore, supportlog
 
 FLASH, UPDATE, RESTORE, FINISH = "flash", "update", "restore", "finish"
 ACTIONS = (FLASH, UPDATE, RESTORE, FINISH)
@@ -194,15 +196,39 @@ class Controller:
         self._retry: Optional[Tuple[_Run, str]] = None
         self._last_step: Optional[Step] = None
 
+    # -- the support log -------------------------------------------------------
+
+    def log(self, event: str, text: Any = "") -> None:
+        """One line in the support log (supportlog.py), if the ports keep one."""
+        log = getattr(self.ports, "log", None)
+        if log is not None:
+            try:
+                log.write(event, text)
+            except Exception:  # noqa: BLE001 - the log never stops a flow
+                pass
+
+    def _log_step(self, step: Step) -> None:
+        words = [step.id]
+        if step.outcome is not None:
+            words.append(step.outcome)
+        if step.progress is not None:
+            words.append("%d%%" % round(step.progress * 100))
+        if step.id == "write":
+            words.append(step.body)
+        if step.detail and step.outcome is not None:
+            words.append("[%s]" % step.detail)
+        self.log("step", " ".join(w for w in words if w))
+
     # -- emitting ------------------------------------------------------------
 
     def _emit(self, run: Optional[_Run], step: Step) -> Step:
         if run is not None:
             run.trace.append(step.id)
+        self._log_step(step)
         try:
             self.on_step(step)
-        except Exception:  # noqa: BLE001 - showing a step must never stop the flow
-            pass
+        except Exception as exc:  # noqa: BLE001 - showing a step must never stop the flow
+            self.log("error", "showing %s: %s" % (step.id, supportlog.describe(exc)))
         return step
 
     # -- survey / startup ----------------------------------------------------
@@ -218,6 +244,13 @@ class Controller:
                 self.seen.add(found.pad)
                 self._last[found.pad] = (found, probe)
             pads.append(PadStatus(found, probe))
+            self.log("pad", "%s %s %s%s" % (
+                found.pad, "normal" if found.mode == devices.APP else "flashing", found.ident,
+                (" %s%s" % (probe.kind, "" if probe.proto is None else " 0x%02X" % probe.proto))
+                if probe is not None else ""))
+        for refused in det.refused:
+            self.log("pad", "not used: %s %s" % (
+                refused.ident, "normal" if refused.mode == devices.APP else "flashing"))
         return Survey(tuple(pads), det)
 
     def startup(self) -> Step:
@@ -293,6 +326,9 @@ class Controller:
         note = self.ports.journal.read()
         if note and note.get("pad") in pads_in_normal_mode:
             self.ports.journal.clear()
+            self.log("note", "forgot the unfinished-flash note (%s %s%s): the pad is back in "
+                     "normal mode" % (note.get("pad"), note.get("action"),
+                                      ", written" if note.get("written") else ""))
 
     # -- running a flow ------------------------------------------------------
 
@@ -302,6 +338,9 @@ class Controller:
             raise ValueError("unknown action %r" % (action,))
         run = _Run(action=action, pad=pad, image_override=image_override,
                    force_key_hold=force_key_hold)
+        self.log("job", "%s %s%s%s" % (action, pad or "(any pad)",
+                                       " from a file" if image_override else "",
+                                       "" if self.port_reset else " no-port-reset"))
         return self._drive(run, "resume" if action == FINISH else "detect")
 
     def retry(self) -> Optional[Result]:
@@ -309,11 +348,15 @@ class Controller:
         if self._retry is None:
             return None
         run, start = self._retry
+        self.log("job", "retry %s %s from %s" % (run.action, run.pad or "(any pad)", start))
         return self._drive(run, start)
 
     def _drive(self, run: _Run, state: str) -> Result:
         try:
-            return self._drive_states(run, state)
+            result = self._drive_states(run, state)
+            self.log("result", "%s %s%s" % (result.outcome, result.step.id if result.step else "",
+                                            ", written" if result.written else ""))
+            return result
         finally:
             # A waiting administrator helper never outlives the flow that started it.
             try:
@@ -346,6 +389,7 @@ class Controller:
                 self._retry = self._retry_run(run, stop)
             return Result(step.outcome or FAILED, step, tuple(run.trace), run.write_started)
         except Exception as exc:  # noqa: BLE001 - a bug or an OS surprise: say so plainly
+            self.log("error", supportlog.describe(exc))
             body = ("Something unexpected went wrong. "
                     + ("" if run.write_started else UNCHANGED + " ")
                     + "Unplug the pad, plug it back in, and click Retry.")
@@ -700,6 +744,7 @@ class Controller:
             else:
                 saved = store.backup_cv11(run.boot.path_or_drive)
         except backup.BackupError as exc:
+            self.log("backup", "failed (%s)" % getattr(exc, "kind", backup.OTHER))
             raise _fail("backup_failed", "Couldn't save a backup",
                         "The flasher couldn't save a copy of your pad's original firmware, "
                         "so it didn't write anything. %s %s"
@@ -905,7 +950,8 @@ class RealPorts:
     def __init__(self, firmware_dir: Optional[str] = None, vendor_dir: Optional[str] = None,
                  backup_folder: Optional[str] = None, journal_file: Optional[str] = None,
                  hid_module: Any = None, owner_window: Optional[int] = None,
-                 legacy_backup_folders: Optional[List[str]] = None) -> None:
+                 legacy_backup_folders: Optional[List[str]] = None,
+                 log_file: Optional[str] = None) -> None:
         self.firmware_dir = firmware_dir
         self.vendor_dir = vendor_dir
         # The window every administrator prompt belongs to, so Windows shows the
@@ -918,6 +964,8 @@ class RealPorts:
         # a caller that names the backup folder names every folder).
         self._legacy_backup_folders = legacy_backup_folders
         self._journal_file = journal_file
+        self._log_file = log_file
+        self._log: Optional[supportlog.Log] = None
         self._backups = None
         self._journal = None
         self._helper: Optional[adminhelper.Helper] = None
@@ -931,6 +979,14 @@ class RealPorts:
             self._backups = backup.BackupStore(self._backup_folder or backup.backup_dir(),
                                                legacy=legacy)
         return self._backups
+
+    @property
+    def log(self) -> Optional[supportlog.Log]:
+        """The support log in the flasher's app-data folder (supportlog.py)."""
+        if self._log is None:
+            self._log = supportlog.Log(self._log_file) if self._log_file else \
+                supportlog.default()
+        return self._log
 
     @property
     def journal(self) -> backup.Journal:

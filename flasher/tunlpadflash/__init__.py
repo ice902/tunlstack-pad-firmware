@@ -11,6 +11,7 @@ backup      the backups folder (local app data), and the unfinished-flash note
 restore     the original firmware: DOIO's public KB16 image, the CV11 backup
 bundle      the files that travel with the flasher (firmware, helper programs)
 controller  the step-by-step flow every front end drives
+supportlog  flasher.log in the app-data folder: jobs, steps, errors, versions
 cli         `python -m tunlpadflash --list | --flash | --restore | --update`
 
 Windows only. Python standard library only; every Win32 call goes through a
