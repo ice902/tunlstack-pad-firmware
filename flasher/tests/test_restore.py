@@ -17,6 +17,7 @@ def test_kb16_v2_hash_pinned():
     assert sha == "0d1f21580b81d88f0e9e4a1bb87ae5a7a96f72677d12864651b6a0624cccac01"
     # every stock id a backup note can name has a pinned image, and only those
     assert tuple(restore.KB16_STOCK) == backup.KB16_STOCK_IDS == ("D010:1601",)
+    assert restore.KB16_DEFAULT_STOCK in restore.KB16_STOCK
     assert restore.DOIO_BASE_URL == "https://wiki.keebmonkey.com/doiofirmware/"
 
 
@@ -52,18 +53,57 @@ def test_kb16_restore_refuses_a_hash_mismatch(tmp_path):
     assert not work.exists() or os.listdir(work) == []
 
 
-def test_kb16_restore_ignores_an_old_feed_6060_note(tmp_path):
-    # A note an earlier build wrote for QMK's placeholder id names no KB16:
-    # the restore refuses, before any download, as if there were no note.
-    def fetcher(url):
-        raise AssertionError("must not download")
+def _doio(monkeypatch, data=b"doio stock image"):
+    """DOIO's kb16-01_v2.bin, played by ``data`` (its pin rewritten to match)."""
+    monkeypatch.setitem(restore.KB16_STOCK, "D010:1601",
+                        ("kb16-01_v2.bin", hashlib.sha256(data).hexdigest()))
+    urls = []
 
+    def fetcher(url):
+        urls.append(url)
+        return data
+    return fetcher, urls
+
+
+def test_kb16_restore_without_a_note_uses_doios_kb16_01_v2(tmp_path, monkeypatch):
+    # Another PC, a reinstall, a pad flashed some other way: no note, and the one
+    # supported stock KB16 (D010:1601) still has exactly one original image.
+    assert restore.KB16_DEFAULT_STOCK == "D010:1601"
+    fetcher, urls = _doio(monkeypatch)
+    img = restore.kb16_image(_store(tmp_path), str(tmp_path / "w"), fetcher)
+    assert urls == ["https://wiki.keebmonkey.com/doiofirmware/kb16-01_v2.bin"]
+    assert Path(img.path).read_bytes() == b"doio stock image"
+    assert img.source == "DOIO kb16-01_v2.bin"
+
+
+def test_kb16_restore_without_a_note_still_checks_the_pin(tmp_path):
+    work = tmp_path / "w"
+    with pytest.raises(restore.RestoreError, match="doesn't match") as err:
+        restore.kb16_image(_store(tmp_path), str(work), lambda url: b"not doio's")
+    assert not err.value.retry
+    assert not work.exists() or os.listdir(work) == []
+
+
+def test_kb16_restore_ignores_an_old_feed_6060_note(tmp_path, monkeypatch):
+    # A note an earlier build wrote for QMK's placeholder id names no KB16: it
+    # counts as no note, so the restore takes DOIO's kb16-01_v2.bin.
+    fetcher, urls = _doio(monkeypatch)
     store = _store(tmp_path)
     (tmp_path / "bk").mkdir(exist_ok=True)
     (tmp_path / "bk" / "kb16-original-20261001-000000.json").write_text(
         '{"stock_id": "FEED:6060"}\n', encoding="utf-8")
-    with pytest.raises(restore.RestoreError, match="no note"):
-        restore.kb16_image(store, str(tmp_path / "w"), fetcher)
+    restore.kb16_image(store, str(tmp_path / "w"), fetcher)
+    assert urls == ["https://wiki.keebmonkey.com/doiofirmware/kb16-01_v2.bin"]
+
+
+def test_kb16_restore_reads_the_note_when_there_is_one(tmp_path, monkeypatch):
+    fetcher, urls = _doio(monkeypatch)
+    calls = []
+    store = _store(tmp_path, "D010:1601")
+    real = store.kb16_stock_id
+    store.kb16_stock_id = lambda: calls.append(1) or real()
+    restore.kb16_image(store, str(tmp_path / "w"), fetcher)
+    assert calls and urls == ["https://wiki.keebmonkey.com/doiofirmware/kb16-01_v2.bin"]
 
 
 def test_kb16_restore_download_failure_is_retryable(tmp_path):
@@ -73,11 +113,6 @@ def test_kb16_restore_download_failure_is_retryable(tmp_path):
     with pytest.raises(restore.RestoreError) as err:
         restore.kb16_image(_store(tmp_path, "D010:1601"), str(tmp_path / "w"), fetcher)
     assert err.value.retry and "internet" in str(err.value)
-
-
-def test_kb16_restore_without_a_note(tmp_path):
-    with pytest.raises(restore.RestoreError, match="Nothing was written"):
-        restore.kb16_image(_store(tmp_path), str(tmp_path / "w"), lambda url: b"")
 
 
 def _cv11_backup(store, tmp_path, data, when):

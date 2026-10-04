@@ -1,8 +1,10 @@
 """Where "Restore original" gets the original firmware from.
 
 KB16  DOIO publishes its images. The backup note says which one the pad had;
-      the file is downloaded from DOIO's firmware page and used only if its
-      SHA-256 equals the hash pinned here. It is never re-hosted.
+      with no note (another PC, a reinstall, a pad flashed some other way) it is
+      DOIO's ``kb16-01_v2.bin``, the image of the one supported stock KB16
+      (D010:1601). The file is downloaded from DOIO's firmware page and used
+      only if its SHA-256 equals the hash pinned here. It is never re-hosted.
 CV11  YMDK publishes none, so the source is the user's own backup (newest
       ``cv11-original-*.uf2`` whose .sha256 still matches).
 --from  (command line only) any image file the user names, after a type check.
@@ -26,6 +28,9 @@ KB16_STOCK = {
     "D010:1601": ("kb16-01_v2.bin",
                   "0d1f21580b81d88f0e9e4a1bb87ae5a7a96f72677d12864651b6a0624cccac01"),
 }
+#: The stock id restored when no backup note names one: the only supported
+#: stock KB16 (QMK's placeholder FEED:6060 is never taken for one, devices.py).
+KB16_DEFAULT_STOCK = "D010:1601"
 
 MAX_IMAGE_BYTES = 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 30
@@ -60,12 +65,7 @@ def fetch(url: str, timeout: float = DOWNLOAD_TIMEOUT_S) -> bytes:
 
 def kb16_image(store, workdir: str,
                fetcher: Callable[[str], bytes] = fetch) -> RestoreImage:
-    stock = store.kb16_stock_id()
-    if stock is None:
-        raise RestoreError(
-            "There's no note in Documents\\TUNLstack pad backups saying which original "
-            "DOIO firmware was on this KB16, so the flasher can't pick the right one. "
-            + NOTHING_WRITTEN)
+    stock = store.kb16_stock_id() or KB16_DEFAULT_STOCK
     name, pinned = KB16_STOCK[stock]
     try:
         data = fetcher(DOIO_BASE_URL + name)
