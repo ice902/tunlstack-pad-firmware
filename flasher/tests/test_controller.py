@@ -483,6 +483,68 @@ def test_restore_cv11_without_backup_writes_nothing(tmp_path):
     assert ports.written() == [] and ports.calls.count(("send_boot", "cv11")) == 0
 
 
+def test_the_downloaded_kb16_image_is_deleted_after_the_restore(tmp_path):
+    # rc2 sitting: %TEMP%\tunlpadflash\kb16-01_v2.bin was left behind.
+    ports, ctl, _ = make(tmp_path)
+    pad = ports.add("kb16", "tunl")
+    img = make_restore_image(ports, "kb16")
+    checked = []
+    real_sha = ports.sha256_file
+    ports.sha256_file = lambda path: checked.append(os.path.exists(path)) or real_sha(path)
+    res = ctl.run(C.RESTORE)
+    assert res.outcome == C.DONE, res.step
+    assert pad.firmware == "stock"
+    assert ports.written() == [("kb16_flash", img.path)]
+    assert checked == [True]                              # hash re-checked, file still there
+    assert not os.path.exists(img.path)
+    assert ("discard_image", img.path) in ports.calls
+
+
+def test_the_downloaded_image_is_deleted_when_the_restore_stops_early(tmp_path):
+    ports, ctl, _ = make(tmp_path, confirm=False)
+    ports.add("kb16", "tunl")
+    img = make_restore_image(ports, "kb16")
+    assert ctl.run(C.RESTORE).outcome == C.DECLINED
+    assert not os.path.exists(img.path) and ports.written() == []
+
+
+def test_a_retried_kb16_restore_gets_the_image_again(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    pad = ports.add("kb16", "tunl")
+    img = make_restore_image(ports, "kb16")
+    ports.flash_ok = False
+    assert ctl.run(C.RESTORE).step.id == "write_failed"
+    assert not os.path.exists(img.path)
+    ports.flash_ok = True
+    res = ctl.retry()
+    assert res.outcome == C.DONE, res.step
+    assert pad.firmware == "stock" and not os.path.exists(img.path)
+
+
+def test_a_cv11_restore_never_deletes_the_backup(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    ports.add("cv11", "tunl")
+    img = make_restore_image(ports, "cv11")
+    assert ctl.run(C.RESTORE).outcome == C.DONE
+    assert os.path.exists(img.path)
+
+
+def test_real_ports_delete_only_temporary_images(tmp_path):
+    work = tmp_path / "tunlpadflash"
+    work.mkdir()
+    (work / "kb16-01_v2.bin").write_bytes(b"doio")
+    keep = tmp_path / "cv11-original-20261004-052557.uf2"
+    keep.write_bytes(b"backup")
+    ports = C.RealPorts()
+    ports.discard_image(restore.RestoreImage("cv11", str(keep), "x", "backup"))
+    assert keep.exists()
+    ports.discard_image(restore.RestoreImage("kb16", str(work / "kb16-01_v2.bin"), "x", "DOIO",
+                                             temporary=True))
+    assert not work.exists()                              # the emptied folder goes too
+    ports.discard_image(restore.RestoreImage("kb16", str(work / "kb16-01_v2.bin"), "x", "DOIO",
+                                             temporary=True))   # already gone: fine
+
+
 def test_restore_on_a_stock_pad_is_refused(tmp_path):
     ports, ctl, _ = make(tmp_path)
     ports.add("cv11", "stock")

@@ -116,6 +116,7 @@ class FakePorts:
             self.images[pad] = bundle.Image(pad, p, bundle.sha256_file(p), "1.0.0")
         self.our_paths = {img.path for img in self.images.values()}
         self.restore_images = {}
+        self.restore_data = {}
         self.restore_errors = {}
 
     def add(self, pad, firmware="stock", **kw):
@@ -231,10 +232,19 @@ class FakePorts:
         self.calls.append(("restore_image", pad))
         if pad in self.restore_errors:
             raise self.restore_errors[pad]
-        return self.restore_images[pad]
+        img = self.restore_images[pad]
+        if img.temporary and not os.path.exists(img.path):       # downloaded again
+            with open(img.path, "wb") as fh:
+                fh.write(self.restore_data[pad])
+        return img
 
     def file_image(self, pad, path):
         return restore.file_image(pad, path)
+
+    def discard_image(self, image):
+        self.calls.append(("discard_image", image.path))
+        if image.temporary and os.path.exists(image.path):
+            os.remove(image.path)
 
     def sha256_file(self, path):
         return bundle.sha256_file(path)
@@ -250,10 +260,15 @@ class FakePorts:
         return [c for c in self.calls if c[0] in ("kb16_flash", "cv11_flash")]
 
 
-def make_restore_image(ports, pad, data=b"UF2\nORIGINAL"):
+def make_restore_image(ports, pad, data=b"UF2\nORIGINAL", temporary=None):
+    """The original image Restore gets: for a KB16 a download (temporary), as
+    restore.kb16_image returns it; for a CV11 the backup (kept)."""
     path = os.path.join(ports.tmp, "orig-%s.%s" % (pad, "bin" if pad == "kb16" else "uf2"))
     with open(path, "wb") as fh:
         fh.write(data)
-    img = restore.RestoreImage(pad, path, bundle.sha256_file(path), "test")
+    if temporary is None:
+        temporary = pad == "kb16"
+    img = restore.RestoreImage(pad, path, bundle.sha256_file(path), "test", temporary=temporary)
     ports.restore_images[pad] = img
+    ports.restore_data[pad] = data
     return img

@@ -363,6 +363,14 @@ class Controller:
                 self.ports.kb16_release()
             except Exception:  # noqa: BLE001 - tidying up must not hide the result
                 pass
+            # Nor does a downloaded image (DOIO's KB16 firmware): its hash was
+            # checked right before the write, and nothing after the write reads
+            # it. A retry that needs it again downloads it again.
+            if getattr(run.image, "temporary", False):
+                try:
+                    self.ports.discard_image(run.image)
+                except Exception:  # noqa: BLE001 - tidying up must not hide the result
+                    pass
 
     def _drive_states(self, run: _Run, state: str) -> Result:
         self._retry = None
@@ -1057,6 +1065,19 @@ class RealPorts:
 
     def file_image(self, pad: str, path: str) -> restore.RestoreImage:
         return restore.file_image(pad, path)
+
+    def discard_image(self, image: restore.RestoreImage) -> None:
+        """Delete a downloaded image, and its folder when that leaves it empty."""
+        if not getattr(image, "temporary", False):
+            return                                # a backup or the person's own file: never
+        try:
+            os.remove(image.path)
+        except OSError:
+            pass
+        try:
+            os.rmdir(os.path.dirname(image.path))
+        except OSError:
+            pass
 
     def sha256_file(self, path: str) -> str:
         return bundle.sha256_file(path)

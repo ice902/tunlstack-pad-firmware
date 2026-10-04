@@ -5,6 +5,8 @@ KB16  DOIO publishes its images. The backup note says which one the pad had;
       DOIO's ``kb16-01_v2.bin``, the image of the one supported stock KB16
       (D010:1601). The file is downloaded from DOIO's firmware page and used
       only if its SHA-256 equals the hash pinned here. It is never re-hosted.
+      The download is kept only while the flow that uses it runs (it is
+      ``temporary``: the controller has it deleted when the flow is over).
 CV11  YMDK publishes none, so the source is the user's own backup (newest
       ``cv11-original-*.uf2`` whose .sha256 still matches, in the backups
       folder or the Documents folder earlier builds saved to: backup.py).
@@ -53,6 +55,7 @@ class RestoreImage:
     path: str
     sha256: str
     source: str
+    temporary: bool = False          # a download: deleted once the flow is over
 
 
 def fetch(url: str, timeout: float = DOWNLOAD_TIMEOUT_S) -> bytes:
@@ -83,7 +86,8 @@ def kb16_image(store, workdir: str,
     path = os.path.join(workdir, name)
     with open(path, "wb") as fh:
         fh.write(data)
-    return RestoreImage(pad="kb16", path=path, sha256=digest, source="DOIO " + name)
+    return RestoreImage(pad="kb16", path=path, sha256=digest, source="DOIO " + name,
+                        temporary=True)
 
 
 def cv11_image(store) -> RestoreImage:

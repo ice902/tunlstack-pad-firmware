@@ -44,6 +44,17 @@ def test_kb16_restore_downloads_and_checks_the_hash(tmp_path, monkeypatch):
     assert img.sha256 == hashlib.sha256(data).hexdigest()
 
 
+def test_only_the_kb16_download_is_temporary(tmp_path, monkeypatch):
+    fetcher, _ = _doio(monkeypatch)
+    assert restore.kb16_image(_store(tmp_path), str(tmp_path / "w"), fetcher).temporary
+    store = _store(tmp_path)
+    _cv11_backup(store, tmp_path, b"backup", T1)
+    assert not restore.cv11_image(store).temporary            # the person's backup: kept
+    own = tmp_path / "mine.uf2"
+    own.write_bytes(b"UF2\nmine")
+    assert not restore.file_image("cv11", str(own)).temporary   # the person's file: kept
+
+
 def test_kb16_restore_refuses_a_hash_mismatch(tmp_path):
     work = tmp_path / "work"
     with pytest.raises(restore.RestoreError) as err:
