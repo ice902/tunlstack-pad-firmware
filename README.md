@@ -96,7 +96,9 @@ After restoring, your pad works with VIA or Vial as it did before.
 - **The flash stopped part-way** (the cable came out, or the PC went to sleep).
   Both pads keep their flashing mode underneath the firmware, so you can try again.
   Plug the pad back in and run the flasher. It sees the pad in flashing mode and
-  offers to finish, or to restore the original.
+  offers to finish, or to restore the original. A KB16 whose new firmware was
+  already written only needs to restart, so the flasher offers just **Finish**;
+  once the pad works, **Restore original** is there as usual.
 - **You clicked No on the administrator prompt.** If Windows asked before the
   firmware was written (a KB16's first flash on a PC), nothing changed: run the
   flasher again and click Yes. If it asked after, the firmware is on: unplug the

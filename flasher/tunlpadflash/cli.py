@@ -226,6 +226,9 @@ def main(argv: Optional[List[str]] = None, ports: Any = None, out: Any = None,
     result = ctl.run(action, args.pad, image_override=args.from_file)
     if result.step.id == "choose_pad":
         out.write("   (Or run again with --pad kb16 or --pad cv11.)\n")
+    if result.step.id == "finish_first":
+        out.write("   (Here, --update finishes a flash or an update, and --restore finishes "
+                  "a restore.)\n")
     return _exit_code(result)
 
 

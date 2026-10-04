@@ -19,7 +19,10 @@ Finish (a pad found already in flashing mode at startup)
     closed before the pad restarted): its bootloader waits for a USB reset and
     takes no new write, so resume -> confirm -> finish_check -> finish (one
     administrator prompt; replug when declined or the pad doesn't come back)
-    -> verify -> done. Nothing is written again.
+    -> verify -> done. Nothing is written again. Only Finish is offered for it:
+    a flow that would write something else (Restore original over a written
+    flash, or the reverse) stops at "finish_first" with nothing written and
+    the note kept, and a retry that finds it there finishes it.
 
 Safety, in the order it applies:
 * the pad is identified in normal mode before it is asked into flashing mode;
@@ -151,6 +154,17 @@ def _fail(id_: str, title: str, body: str, can_retry: bool = True, detail: str =
                  retry_from=retry_from if can_retry else None, **kw)
 
 
+def _family(action: Optional[str]) -> str:
+    """What a write puts on the pad: the original firmware, or TUNLstack's."""
+    return "original" if action == RESTORE else "ours"
+
+
+def _written_kb16(note: Optional[dict], pad: Optional[str]) -> bool:
+    """The note says a KB16 write finished and the pad hasn't restarted since."""
+    return bool(note) and pad == "kb16" and note.get("pad") == "kb16" \
+        and note.get("written") is True
+
+
 def _abort(id_: str, body: str, detail: str = "") -> _Stop:
     return _Stop(Step(id_, "Stopped. Nothing was written",
                       body + "\n\nNothing was written to any device.",
@@ -211,16 +225,24 @@ class Controller:
             pad = in_boot[0]
             note = self.ports.journal.read()
             if note and note.get("pad") == pad:
-                if pad == "kb16" and note.get("written") is True:
-                    body = ("The new firmware was written, but the pad hasn't restarted yet. "
-                            "Click Finish to start it, or Restore original to put back the "
-                            "firmware it came with.")
+                if _written_kb16(note, pad):
+                    # Its bootloader takes no new write until it restarts: Finish
+                    # is the only way on (Restore original works once it has).
+                    if note.get("action") == RESTORE:
+                        body = ("The original firmware was written, but the pad hasn't "
+                                "restarted yet. Click Finish to start it.")
+                    else:
+                        body = ("The new firmware was written, but the pad hasn't restarted "
+                                "yet. Click Finish to start it. After that, you can put back "
+                                "the firmware it came with by clicking Restore original.")
+                    actions: Tuple[Tuple[str, str], ...] = ((FINISH, pad),)
                 else:
                     body = ("It looks like a flash didn't finish. Click Finish to complete it, "
                             "or Restore original to put back the firmware it came with.")
+                    actions = ((FINISH, pad), (RESTORE, pad))
                 return self._emit(None, Step(
                     "interrupted", "Your %s is in flashing mode" % NAME[pad], body,
-                    actions=((FINISH, pad), (RESTORE, pad))))
+                    actions=actions))
             return self._emit(None, Step(
                 "bootloader_unknown", "A pad is in flashing mode",
                 "The flasher can't tell which pad this is. Unplug it, wait a few seconds, "
@@ -360,6 +382,10 @@ class Controller:
             # could be another board.)
             for found in det.bootloaders(run.pad):
                 if run.is_retry and found.pad in self._last:
+                    if _written_kb16(self.ports.journal.read(), found.pad):
+                        # written before the failure: finish it, never write again
+                        run.pad = found.pad
+                        return "resume"
                     run.app, run.probe = self._last[found.pad]
                     run.pad = found.pad
                     run.entry = "already"
@@ -450,10 +476,23 @@ class Controller:
                 else FLASH
         run.entry = "already"
         run.baseline_refused = frozenset(r.ident for r in det.refused_bootloaders())
-        if pad == "kb16" and note.get("written") is True and run.action == note.get("action"):
+        if _written_kb16(note, pad):
             # That run's dfu-util finished: the bootloader now waits in
             # dfuMANIFEST-WAIT-RESET, where it takes no new download. A USB reset
-            # (or the replug) starts the firmware already on it.
+            # (or the replug) starts the firmware already on it. Asked to write
+            # something else, nothing is started: the note stays as it is.
+            written = note.get("action") if note.get("action") in (FLASH, UPDATE, RESTORE) \
+                else FLASH
+            if _family(run.action) != _family(written):
+                raise _fail("finish_first", "Finish first",
+                            "Your KB16 is waiting to restart with the %s firmware the flasher "
+                            "already wrote, and it takes no other firmware until then. Click "
+                            "Start over, then Finish. Once your pad works normally, you can "
+                            "%s. %s" % ("original" if written == RESTORE else "new",
+                                        "flash it" if written == RESTORE
+                                        else "put back its original firmware", UNCHANGED),
+                            can_retry=False, detail="written: %s" % written)
+            run.action = written
             run.finish_only = True
             run.write_started = True
             return "confirm"

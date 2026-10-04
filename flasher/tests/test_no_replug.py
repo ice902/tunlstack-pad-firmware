@@ -833,7 +833,7 @@ def test_finish_after_written_restarts_the_kb16_with_no_second_write(tmp_path):
     pad = _written_kb16(ports)
     start = ctl.startup()
     assert start.id == "interrupted" and "was written" in start.body
-    assert start.actions == ((C.FINISH, "kb16"), (C.RESTORE, "kb16"))
+    assert start.actions == ((C.FINISH, "kb16"),)     # Finish only: see finish_first
     res = ctl.run(C.FINISH, "kb16")
     assert res.outcome == C.DONE, res.step
     assert ports.written() == []                      # dfu-util never runs again
@@ -904,16 +904,108 @@ def test_cli_update_on_a_written_kb16_restarts_it(world):
     assert world.written() == [] and "Starting the new firmware" in text
 
 
-def test_restore_chosen_on_a_written_kb16_is_not_a_finish(tmp_path):
-    # Restore original writes DOIO's image: never skipped as "already written".
+def test_the_written_kb16_screen_offers_finish_only(tmp_path):
+    # rc2 sitting: its Restore original started a dfu-util write the waiting
+    # bootloader won't take, and overwrote the "written" note first.
+    from tunlpadflash import ui
+    ports, ctl, _ = make(tmp_path)
+    _written_kb16(ports)
+    start = ctl.startup()
+    assert start.actions == ((C.FINISH, "kb16"),)
+    assert "Restore original" in start.body and "After that" in start.body
+    view = ui.Screen().show(start, running=False)
+    assert [b.label for b in view.buttons] == ["Finish"]
+
+
+def test_a_written_restore_offers_finish_only_and_says_what_it_starts(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    _written_kb16(ports, action=C.RESTORE)
+    start = ctl.startup()
+    assert start.actions == ((C.FINISH, "kb16"),) and "original firmware was written" in start.body
+
+
+def test_restore_chosen_on_a_written_kb16_finishes_first_and_writes_nothing(tmp_path):
+    # (The command line's --restore, or a window left on an old screen.) The
+    # bootloader takes no new write until the pad restarts: nothing is started,
+    # and the note still says "written", so Finish is offered next time.
     ports, ctl, _ = make(tmp_path)
     pad = _written_kb16(ports)
-    pad.mode = "bootloader"                           # e.g. replugged holding the key
     from fakes import make_restore_image
-    img = make_restore_image(ports, "kb16")
+    make_restore_image(ports, "kb16")
+    res = ctl.run(C.RESTORE, "kb16")
+    assert res.step.id == "finish_first" and res.outcome == C.FAILED
+    assert not res.step.can_retry and "Finish" in res.step.body
+    assert ports.written() == [] and not [c for c in ports.calls if c[0] == "kb16_finish"]
+    assert ("restore_image", "kb16") not in ports.calls          # nothing downloaded
+    note = ports.journal.read()
+    assert note["written"] is True and note["action"] == C.FLASH
+    assert pad.mode == "waiting"
+    # ... then Finish, then Restore original works as for any TUNLstack pad
+    assert ctl.run(C.FINISH, "kb16").outcome == C.DONE
+    assert pad.mode == "app" and ports.journal.read() is None
     res = ctl.run(C.RESTORE, "kb16")
     assert res.outcome == C.DONE, res.step
-    assert ports.written() == [("kb16_flash", img.path)]
+    assert len(ports.written()) == 1 and pad.firmware == "stock"
+
+
+def test_restore_on_a_written_kb16_even_after_a_key_hold_replug_finishes_first(tmp_path):
+    # A bootloader entered by holding the key would take a write, but it looks
+    # the same as a waiting one: the safe answer is the same.
+    ports, ctl, _ = make(tmp_path)
+    pad = _written_kb16(ports)
+    pad.mode = "bootloader"
+    res = ctl.run(C.RESTORE, "kb16")
+    assert res.step.id == "finish_first" and ports.written() == []
+    assert ports.journal.read()["written"] is True
+
+
+def test_flash_on_a_written_restore_finishes_first(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    _written_kb16(ports, action=C.RESTORE)
+    res = ctl.run(C.FLASH, "kb16")
+    assert res.step.id == "finish_first" and ports.written() == []
+    assert "original firmware" in res.step.body
+
+
+@pytest.mark.parametrize("written,asked", [(C.UPDATE, C.FLASH), (C.FLASH, C.UPDATE),
+                                           (C.RESTORE, C.RESTORE)])
+def test_the_same_kind_of_write_on_a_written_kb16_just_finishes_it(tmp_path, written, asked):
+    ports, ctl, _ = make(tmp_path)
+    pad = _written_kb16(ports, action=written)
+    if written == C.RESTORE:
+        pad.firmware = "stock"                        # what that write put on it
+    res = ctl.run(asked, "kb16")
+    assert res.outcome == C.DONE, res.step
+    assert ports.written() == [] and list(res.trace) == ["detect", "confirm", "finish", "done"]
+
+
+def test_cli_restore_on_a_written_kb16_says_how_to_finish(world):
+    _written_kb16(world)
+    code, text = _cli(world, "--restore", "--pad", "kb16", "--yes")
+    assert code == cli.EXIT_FAILED and world.written() == []
+    assert "--update finishes a flash" in text
+
+
+def test_a_retry_after_the_write_finishes_and_never_writes_again(tmp_path):
+    # Something unexpected after dfu-util finished: Retry finds the KB16 still
+    # waiting in flashing mode, and the note says "written".
+    ports, ctl, _ = make(tmp_path)
+    pad = ports.add("kb16", "tunl")
+    real_finish = ports.kb16_finish
+
+    def surprise(instance_id):
+        pad.mode = "waiting"
+        raise RuntimeError("an OS surprise")
+    ports.kb16_finish = surprise
+    res = ctl.run(C.UPDATE)
+    assert res.step.id == "error" and len(ports.written()) == 1
+    assert ports.journal.read()["written"] is True
+    ports.kb16_finish = real_finish
+    res = ctl.retry()
+    assert res.outcome == C.DONE, res.step
+    assert len(ports.written()) == 1                  # dfu-util ran once, in all
+    assert "finish" in res.trace and "write" not in res.trace
+    assert pad.mode == "app" and ports.journal.read() is None
 
 
 def test_a_written_cv11_note_still_copies_again(tmp_path):
