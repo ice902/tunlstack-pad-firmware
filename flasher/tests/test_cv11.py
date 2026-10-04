@@ -71,6 +71,66 @@ def test_flash_copies_then_ejects(tmp_path):
     assert api.ejected == [drive]
 
 
+class _Recorder:
+    """A written file that logs every call the copy makes on it."""
+
+    def __init__(self, fh, log):
+        self._fh, self._log = fh, log
+
+    def write(self, data):
+        self._log.append(("write", bytes(data)))
+        return self._fh.write(data)
+
+    def flush(self):
+        self._log.append(("flush",))
+        return self._fh.flush()
+
+    def fileno(self):
+        return self._fh.fileno()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._log.append(("close",))
+        return self._fh.__exit__(*exc)
+
+
+def test_flash_writes_the_whole_image_in_one_write_call(tmp_path, monkeypatch):
+    # The CV11's bootloader resets about 0.5 s after the last block it received
+    # while the UF2 set is incomplete, and jumps into the half-written firmware
+    # (spike/quiet_copy.py). The copy must never pause between blocks: no
+    # chunked writer, no progress loop. One write call carries every byte, and
+    # this image is far bigger than Python's write buffer.
+    drive = _drive(tmp_path, "e", GOOD_INFO)
+    data = bytes(range(256)) * 2 * 240                     # 240 UF2-sized blocks
+    img = tmp_path / "tunlstack-cv11-1.0.0.uf2"
+    img.write_bytes(data)
+    log = []
+    real_open = open
+
+    def recording_open(path, mode="r", *args, **kwargs):
+        fh = real_open(path, mode, *args, **kwargs)
+        return _Recorder(fh, log) if "w" in mode else fh
+    monkeypatch.setattr(cv11, "open", recording_open, raising=False)
+    monkeypatch.setattr(cv11.os, "fsync", lambda fd: log.append(("fsync",)))
+    res = cv11.flash(str(img), drive, api=FakeDrives([drive]))
+    assert res.ok
+    writes = [entry for entry in log if entry[0] == "write"]
+    assert len(writes) == 1 and writes[0][1] == data
+    assert [entry[0] for entry in log] == ["write", "flush", "fsync", "close"]
+    assert (tmp_path / "e" / img.name).read_bytes() == data
+
+
+def test_the_flasher_never_hands_the_cv11_copy_a_writer_of_its_own(monkeypatch):
+    from tunlpadflash import controller
+    seen = []
+    monkeypatch.setattr(cv11, "flash", lambda *args, **kwargs: seen.append(kwargs)
+                        or cv11.CopyResult(True))
+    controller.RealPorts().cv11_flash("x.uf2", "E:\\")
+    assert seen == [{}]                                     # the single-write default
+
+
 def test_flash_error_with_drive_still_there_is_a_failure(tmp_path):
     drive = _drive(tmp_path, "e", GOOD_INFO)
     img = tmp_path / "x.uf2"

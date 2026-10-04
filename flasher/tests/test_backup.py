@@ -96,15 +96,19 @@ def test_kb16_record(tmp_path):
 def test_kb16_record_only_once(tmp_path):
     clock = iter([T1, T2])
     store = backup.BackupStore(tmp_path / "bk", clock=lambda: next(clock))
-    store.backup_kb16("FEED:6060")
+    first = store.backup_kb16("D010:1601")
     assert store.backup_kb16("D010:1601") is None
-    assert store.kb16_stock_id() == "FEED:6060"
+    assert sorted(os.listdir(tmp_path / "bk")) == [os.path.basename(first)]
+    assert store.kb16_stock_id() == "D010:1601"
 
 
 def test_kb16_record_rejects_unknown_ids(tmp_path):
+    assert backup.KB16_STOCK_IDS == ("D010:1601",)
     store = backup.BackupStore(tmp_path / "bk", clock=lambda: T1)
     with pytest.raises(ValueError):
         store.backup_kb16("D010:1602")
+    with pytest.raises(ValueError):
+        store.backup_kb16("FEED:6060")            # QMK's placeholder id: never a KB16
     (tmp_path / "bk").mkdir(exist_ok=True)
     (tmp_path / "bk" / "kb16-original-20260101-000000.json").write_text(
         '{"stock_id": "1234:5678"}', encoding="utf-8")

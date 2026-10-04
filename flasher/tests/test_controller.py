@@ -37,9 +37,15 @@ def test_stock_kb16_first_flash(tmp_path):
     t = ids(res)
     assert t[:4] == ["detect", "confirm", "instruct_key_hold", "wait_bootloader"]
     assert t.index("ensure_driver") < t.index("backup") < t.index("identity_check") \
-        < t.index("write") < t.index("instruct_replug") < t.index("done")
-    assert "send_boot" not in t
+        < t.index("write") < t.index("finish") < t.index("done")
+    assert "send_boot" not in t and "instruct_replug" not in t
     assert ("install_driver",) in ports.calls
+    # ONE administrator prompt: the driver install's helper also resets the port
+    assert ports.install_stays == [True] and ports.finish_via == ["helper"]
+    driver = [s for s in steps if s.id == "ensure_driver"][0]
+    assert "Click Yes" in driver.body and "won't need to unplug" in driver.body
+    finish = [s for s in steps if s.id == "finish"][0]
+    assert "permission" not in finish.body and "don't need to unplug" in finish.body
     assert ports.written() == [("kb16_flash", ports.images["kb16"].path)]
     assert pad.firmware == "tunl" and pad.app_ident == "D010:1601"
     assert ports.backups.kb16_stock_id() == "D010:1601"
@@ -99,11 +105,13 @@ def test_flash_on_a_stale_pad_updates_it(tmp_path):
 
 def test_existing_backup_is_never_replaced(tmp_path):
     ports, ctl, _ = make(tmp_path)
-    ports.backups.backup_kb16("FEED:6060")
+    first = ports.backups.backup_kb16("D010:1601")
+    folder = os.path.dirname(first)
     ports.add("kb16", "stock")
     res = ctl.run(C.FLASH)
     assert res.outcome == C.DONE and "backup" not in ids(res)
-    assert ports.backups.kb16_stock_id() == "FEED:6060"
+    assert os.listdir(folder) == [os.path.basename(first)]
+    assert ports.backups.kb16_stock_id() == "D010:1601"
 
 
 # -- identity: wrong device means ABORT, nothing written ------------------------------
@@ -198,14 +206,15 @@ def test_driver_installed_but_pad_left_flashing_mode_asks_for_one_more_key_hold(
     pad = ports.add("kb16", "stock")
     real_install = ports.kb16_install_driver
 
-    def install():
-        r = real_install()
+    def install(stay=False):
+        r = real_install(stay)
         pad.mode = "app"                                   # Windows asked; the pad moved on
-        return kb16.DriverResult(r.status, False)
+        return kb16.DriverResult(r.status, False, helper=r.helper)
     ports.kb16_install_driver = install
     res = ctl.run(C.FLASH)
     assert res.outcome == C.DONE, res.step
     assert ids(res).count("instruct_key_hold") == 2
+    assert ports.finish_via == ["helper"]                  # still one prompt in all
 
 
 def test_unreachable_pad_is_never_called_stock(tmp_path):

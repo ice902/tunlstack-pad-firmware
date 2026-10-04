@@ -15,7 +15,8 @@ def test_kb16_v2_hash_pinned():
     name, sha = restore.KB16_STOCK["D010:1601"]
     assert name == "kb16-01_v2.bin"
     assert sha == "0d1f21580b81d88f0e9e4a1bb87ae5a7a96f72677d12864651b6a0624cccac01"
-    assert restore.KB16_STOCK["FEED:6060"] == ("kb16-01.bin", None)
+    # every stock id a backup note can name has a pinned image, and only those
+    assert tuple(restore.KB16_STOCK) == backup.KB16_STOCK_IDS == ("D010:1601",)
     assert restore.DOIO_BASE_URL == "https://wiki.keebmonkey.com/doiofirmware/"
 
 
@@ -51,12 +52,18 @@ def test_kb16_restore_refuses_a_hash_mismatch(tmp_path):
     assert not work.exists() or os.listdir(work) == []
 
 
-def test_kb16_restore_unpinned_old_stock_refuses_before_downloading(tmp_path):
+def test_kb16_restore_ignores_an_old_feed_6060_note(tmp_path):
+    # A note an earlier build wrote for QMK's placeholder id names no KB16:
+    # the restore refuses, before any download, as if there were no note.
     def fetcher(url):
         raise AssertionError("must not download")
 
-    with pytest.raises(restore.RestoreError, match="FEED:6060"):
-        restore.kb16_image(_store(tmp_path, "FEED:6060"), str(tmp_path / "w"), fetcher)
+    store = _store(tmp_path)
+    (tmp_path / "bk").mkdir(exist_ok=True)
+    (tmp_path / "bk" / "kb16-original-20261001-000000.json").write_text(
+        '{"stock_id": "FEED:6060"}\n', encoding="utf-8")
+    with pytest.raises(restore.RestoreError, match="no note"):
+        restore.kb16_image(store, str(tmp_path / "w"), fetcher)
 
 
 def test_kb16_restore_download_failure_is_retryable(tmp_path):

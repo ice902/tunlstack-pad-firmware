@@ -21,12 +21,10 @@ from . import bundle
 
 DOIO_BASE_URL = "https://wiki.keebmonkey.com/doiofirmware/"
 
-#: stock id -> (DOIO's file name, pinned SHA-256). None = not pinned yet, and
-#: a restore refuses until it is.
+#: stock id -> (DOIO's file name, pinned SHA-256). The ids are backup.KB16_STOCK_IDS.
 KB16_STOCK = {
     "D010:1601": ("kb16-01_v2.bin",
                   "0d1f21580b81d88f0e9e4a1bb87ae5a7a96f72677d12864651b6a0624cccac01"),
-    "FEED:6060": ("kb16-01.bin", None),
 }
 
 MAX_IMAGE_BYTES = 1024 * 1024
@@ -69,10 +67,6 @@ def kb16_image(store, workdir: str,
             "DOIO firmware was on this KB16, so the flasher can't pick the right one. "
             + NOTHING_WRITTEN)
     name, pinned = KB16_STOCK[stock]
-    if pinned is None:
-        raise RestoreError(
-            "This KB16 came with DOIO's older firmware (USB id %s). This version of the "
-            "flasher can't restore that one yet. %s" % (stock, NOTHING_WRITTEN))
     try:
         data = fetcher(DOIO_BASE_URL + name)
     except Exception:  # noqa: BLE001 - any network failure reads the same to the user

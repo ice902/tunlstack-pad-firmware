@@ -8,13 +8,20 @@
 --list only looks: it enumerates devices and sends each pad the PING command.
 --from writes a firmware file you name (after the same identity checks) and
 prints its SHA-256. It exists only here, never in the window.
---try-no-replug (KB16, experimental): after writing, reset the pad's USB port
-through one administrator prompt instead of asking for a replug. The replug is
-still asked for when the pad doesn't come back.
 
-The flasher also runs itself, elevated, as ``--cycle-port <instance id> --expect
-VID:PID`` (hidden): that resets one USB port and exits 0 (reset), 3 (refused:
-not the expected device) or 4 (failed).
+A KB16 write ends, as in the window, with the flasher resetting the pad's USB
+port, so it starts the new firmware with no replug: one administrator prompt
+per flash, shared with the driver install when that is needed. The replug is
+still asked for when the prompt is declined or the pad doesn't come back.
+--no-port-reset (KB16): skip the reset and ask for the unplug and replug.
+(--try-no-replug, from when the reset was opt-in, is still accepted and
+changes nothing.)
+
+The flasher also runs itself, elevated (hidden options):
+``--cycle-port <instance id> --expect VID:PID`` resets one USB port and exits
+0 (reset), 3 (refused: not the expected device) or 4 (failed);
+``--kb16-helper <folder> --parent <pid>`` is adminhelper.py's helper: it
+installs the KB16 driver, then resets the port when the flasher asks.
 
 Exit codes: 0 done, 1 failed (see the message), 2 bad arguments, 3 stopped
 for safety (wrong device; nothing written), 4 no pad found, 5 cancelled.
@@ -25,7 +32,7 @@ import argparse
 import sys
 from typing import Any, Callable, List, Optional
 
-from . import __version__, controller as C, devices, ping, usbport
+from . import __version__, adminhelper, controller as C, devices, ping, usbport
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -53,10 +60,15 @@ def _parser() -> argparse.ArgumentParser:
                       help="update a pad that already has TUNLstack's firmware")
     mode.add_argument("--restore", action="store_true", help="put the original firmware back")
     mode.add_argument("--cycle-port", metavar="INSTANCE_ID", help=argparse.SUPPRESS)
+    mode.add_argument("--kb16-helper", metavar="FOLDER", help=argparse.SUPPRESS)
     ap.add_argument("--expect", metavar="VID:PID", help=argparse.SUPPRESS)
-    ap.add_argument("--try-no-replug", action="store_true",
-                    help="KB16, experimental: after writing, restart the pad's USB port "
-                         "(one administrator prompt) instead of asking for a replug")
+    ap.add_argument("--parent", metavar="PID", type=int, help=argparse.SUPPRESS)
+    finish = ap.add_mutually_exclusive_group()
+    finish.add_argument("--no-port-reset", action="store_true",
+                        help="KB16: after writing, ask for an unplug and replug instead of "
+                             "restarting the pad's USB port (which takes an administrator "
+                             "prompt)")
+    finish.add_argument("--try-no-replug", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--pad", choices=("kb16", "cv11"), help="which pad, when both are plugged in")
     ap.add_argument("--yes", action="store_true", help="don't ask before writing")
     ap.add_argument("--from", dest="from_file", metavar="FILE",
@@ -166,6 +178,10 @@ def main(argv: Optional[List[str]] = None, ports: Any = None, out: Any = None,
         return EXIT_USAGE if exc.code not in (0, None) else EXIT_OK
     if args.cycle_port:
         return _cycle_port(args.cycle_port, args.expect, out)
+    if args.kb16_helper:
+        if args.parent is None:
+            return EXIT_USAGE
+        return adminhelper.serve(args.kb16_helper, args.parent, vendor_dir=args.vendor_dir)
     if args.from_file and not args.restore:
         out.write("--from only goes with --restore.\n")
         return EXIT_USAGE
@@ -173,7 +189,7 @@ def main(argv: Optional[List[str]] = None, ports: Any = None, out: Any = None,
         ports = C.RealPorts(firmware_dir=args.firmware_dir, vendor_dir=args.vendor_dir)
     ctl = C.Controller(ports, on_step=lambda step: _print_step(out, step),
                        confirm=_confirm_fn(args.yes, out, stdin),
-                       try_no_replug=args.try_no_replug)
+                       port_reset=not args.no_port_reset)
     if args.list:
         return _list(ctl, out)
     if args.flash:

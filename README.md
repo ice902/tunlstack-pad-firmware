@@ -42,11 +42,15 @@ stops before changing anything.
    - It asks you to unplug the pad, then plug it back in while holding one key.
      On the KB16, hold the **top-left key**. On the CV11, press and hold the
      **knob**. This puts the pad in flashing mode.
-   - **KB16 only, the first time:** Windows asks for administrator permission once.
-     This installs a USB driver for the KB16's flashing mode, once. Without it, the
-     pad cannot receive new firmware. If you click No, nothing on your pad changes,
-     and you can try again.
-   - At the end, it asks you to unplug the pad and plug it back in once.
+   - **KB16:** Windows asks for administrator permission once each time you flash.
+     The first time on a PC it asks before writing, to install a USB driver for the
+     KB16's flashing mode. Without it, the pad cannot receive new firmware. If you
+     click No then, nothing on your pad changes, and you can try again. After the
+     first time, it asks once the firmware is written. Either way, that permission
+     also lets the flasher restart the pad by itself at the end, so you don't
+     unplug it. If you click No, or the pad doesn't come back by itself, the window
+     asks you to unplug the pad and plug it back in once.
+   - **CV11:** at the end, it asks you to unplug the pad and plug it back in once.
 
 When the window says "Done", the firmware is on. Your keys light up whenever
 TUNLstack is running. You do not need to change anything in TUNLstack.
@@ -89,8 +93,10 @@ After restoring, your pad works with VIA or Vial as it did before.
   Both pads keep their flashing mode underneath the firmware, so you can try again.
   Plug the pad back in and run the flasher. It sees the pad in flashing mode and
   offers to finish, or to restore the original.
-- **You clicked No on the administrator prompt.** Nothing changed. Run the flasher
-  again and click Yes.
+- **You clicked No on the administrator prompt.** If Windows asked before the
+  firmware was written (a KB16's first flash on a PC), nothing changed: run the
+  flasher again and click Yes. If it asked after, the firmware is on: unplug the
+  pad and plug it back in once, as the window says.
 - **Your security software warns about the USB driver.** The driver installer
   creates its own certificate on your PC to install the driver. Some security
   software flags this.
@@ -159,6 +165,8 @@ so it accepts firmware you build yourself.
 - **KB16:** hold the top-left key while plugging in the pad, then write your file
   with `dfu-util -a 2 -d 1EAF:0003 -D <your-file>.bin -R`. This needs the USB driver
   for the KB16's flashing mode (the flasher installs it the first time it runs).
+  On Windows the pad then stays in flashing mode until you unplug it and plug it
+  back in: with that driver, `-R` can't restart it.
 - **CV11:** press and hold the knob while plugging in the pad. A drive named
   `MT.KEY` appears. Copy your `.uf2` file onto it.
 

@@ -8,8 +8,9 @@ CV11  ``cv11-original-<stamp>.uf2`` - CURRENT.UF2 copied off the pad's
       flashing-mode drive (the only place that image can be read) - plus
       ``cv11-original-<stamp>.uf2.sha256``. YMDK publishes no image, so this
       copy is the only way back.
-KB16  ``kb16-original-<stamp>.json`` = {"stock_id": "D010:1601" | "FEED:6060"}.
+KB16  ``kb16-original-<stamp>.json`` = {"stock_id": "D010:1601"}.
       Nothing to copy: DOIO publishes its images. The note says which one.
+      (FEED:6060, DOIO's older image, is never a KB16 here: devices.py.)
 
 A backup is taken only when none exists for that pad, and files are created
 exclusively, so a backup is never overwritten.
@@ -40,7 +41,7 @@ STATE_DIRNAME = "TUNLstack Pad Flasher"
 JOURNAL_NAME = "in-progress.json"
 JOURNAL_MAX_AGE_S = 24 * 3600
 
-KB16_STOCK_IDS = ("D010:1601", "FEED:6060")
+KB16_STOCK_IDS = ("D010:1601",)
 CURRENT_FILE = "CURRENT.UF2"
 
 

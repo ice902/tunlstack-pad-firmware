@@ -7,9 +7,10 @@ Flash / Update
     picture) -> wait_bootloader -> [KB16: ensure_driver] -> backup (first flash
     of a stock pad only) -> identity_check -> write -> instruct_replug ->
     wait_app_mode -> verify (PING says "tunl") -> done
-    KB16 with ``try_no_replug``: write -> finish (one administrator prompt
-    resets the pad's USB port) -> verify when the pad comes back by itself,
-    else -> instruct_replug as above.
+    KB16 (unless ``port_reset`` is off): write -> finish (the pad's USB port is
+    reset; adminhelper.py: one administrator prompt per flash, shared with the
+    driver install when there is one) -> verify when the pad comes back by
+    itself within FINISH_WAIT_S, else -> instruct_replug as above.
 Restore
     the same path with the original image, no backup, and verify = "stock".
 Finish (a pad found already in flashing mode at startup)
@@ -33,7 +34,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import backup, bundle, cv11, devices, kb16, ping, restore
+from . import adminhelper, backup, bundle, cv11, devices, kb16, ping, restore
 
 FLASH, UPDATE, RESTORE, FINISH = "flash", "update", "restore", "finish"
 ACTIONS = (FLASH, UPDATE, RESTORE, FINISH)
@@ -120,6 +121,7 @@ class _Run:
     entry: str = ""
     boot_fallback_used: bool = False
     driver_installed: bool = False
+    admin_helper: bool = False       # the driver's prompt also covers the port reset
     baseline_refused: frozenset = frozenset()
     write_started: bool = False
     resumed: bool = False
@@ -142,15 +144,17 @@ def _abort(id_: str, body: str, detail: str = "") -> _Stop:
 
 class Controller:
     """One per flasher session. ``seen`` (pad kinds identified in normal mode)
-    lives as long as the controller: it is what anchors a flashing-mode device."""
+    lives as long as the controller: it is what anchors a flashing-mode device.
+    ``port_reset`` off: a KB16 write ends with the unplug and replug, and the
+    driver install is a prompt of its own (the command line's --no-port-reset)."""
 
     def __init__(self, ports: Any, on_step: Optional[Callable[[Step], None]] = None,
                  confirm: Optional[Callable[[Step], bool]] = None,
-                 try_no_replug: bool = False) -> None:
+                 port_reset: bool = True) -> None:
         self.ports = ports
         self.on_step = on_step or (lambda step: None)
         self.confirm = confirm or (lambda step: True)
-        self.try_no_replug = try_no_replug
+        self.port_reset = port_reset
         self.seen: set = set()
         self._last: Dict[str, Tuple[devices.Found, ping.Probe]] = {}
         self._retry: Optional[Tuple[_Run, str]] = None
@@ -249,6 +253,16 @@ class Controller:
         return self._drive(run, start)
 
     def _drive(self, run: _Run, state: str) -> Result:
+        try:
+            return self._drive_states(run, state)
+        finally:
+            # A waiting administrator helper never outlives the flow that started it.
+            try:
+                self.ports.kb16_release()
+            except Exception:  # noqa: BLE001 - tidying up must not hide the result
+                pass
+
+    def _drive_states(self, run: _Run, state: str) -> Result:
         self._retry = None
         handlers = {
             "detect": self._detect, "resume": self._resume, "prepare": self._prepare,
@@ -531,10 +545,14 @@ class Controller:
                         "The driver was installed, but the pad still can't be reached in "
                         "flashing mode. Plug the pad into another USB port on the PC itself, "
                         "then click Retry. " + UNCHANGED, force_key_hold=True)
-        self._emit(run, Step("ensure_driver", "Installing a USB driver",
-                             "Windows will ask for permission once. Click Yes. This installs "
-                             "a USB driver for the KB16's flashing mode, once on this PC."))
-        res = self.ports.kb16_install_driver()
+        body = ("Windows will ask for permission once. Click Yes. This installs a USB driver "
+                "for the KB16's flashing mode, once on this PC.")
+        if self.port_reset:
+            body += (" It also lets the flasher restart the pad at the end, so you won't "
+                     "need to unplug it.")
+        self._emit(run, Step("ensure_driver", "Installing a USB driver", body))
+        res = self.ports.kb16_install_driver(stay=self.port_reset)
+        run.admin_helper = bool(res.helper)
         if res.status == kb16.DRIVER_DECLINED:
             raise _fail("driver_declined", "The USB driver wasn't installed",
                         "The USB driver wasn't installed. " + UNCHANGED + " Click Retry and "
@@ -642,17 +660,21 @@ class Controller:
                             "while you plug it back in, and click Retry." % HOLD_SHORT[pad],
                             detail=res.error, force_key_hold=True)
         self._emit(run, Step("write", "Writing the firmware", "Written.", progress=1.0))
-        if pad == "kb16" and self.try_no_replug:
+        if pad == "kb16" and self.port_reset:
             return "finish"
         return "instruct_replug"
 
     def _finish(self, run: _Run) -> str:
-        """KB16: the new firmware starts only after a USB bus reset. One
-        administrator prompt resets the pad's USB port; the replug stays the way
-        out when that is declined or the pad doesn't come back."""
-        self._emit(run, Step("finish", "Starting the new firmware",
-                             "Windows will ask for permission. Click Yes. This restarts the "
-                             "pad's USB connection, so you don't need to unplug it."))
+        """KB16: the new firmware starts only after a USB bus reset. The pad's
+        USB port is reset: by the helper the driver install's prompt started, or
+        through one administrator prompt now. The replug stays the way out when
+        that is declined or fails, or the pad doesn't come back in FINISH_WAIT_S."""
+        if run.admin_helper:
+            body = ("Restarting the pad's USB connection, so you don't need to unplug it.")
+        else:
+            body = ("Windows will ask for permission. Click Yes. This restarts the pad's USB "
+                    "connection, so you don't need to unplug it.")
+        self._emit(run, Step("finish", "Starting the new firmware", body))
         status = self.ports.kb16_finish(run.boot.path_or_drive)
         if status != kb16.FINISH_SENT:
             return "instruct_replug"
@@ -741,6 +763,7 @@ class RealPorts:
         self._journal_file = journal_file
         self._backups = None
         self._journal = None
+        self._helper: Optional[adminhelper.Helper] = None
 
     @property
     def backups(self) -> backup.BackupStore:
@@ -769,7 +792,14 @@ class RealPorts:
     def kb16_driver_ready(self) -> bool:
         return kb16.driver_ready(dfu=self._dfu())
 
-    def kb16_install_driver(self) -> kb16.DriverResult:
+    def kb16_install_driver(self, stay: bool = False) -> kb16.DriverResult:
+        """``stay``: install through the elevated helper, which then waits to
+        reset the pad's port after the write (one prompt for both)."""
+        if stay:
+            self.kb16_release()
+            res, self._helper = adminhelper.install_driver(vendor_dir=self.vendor_dir,
+                                                           dfu=self._dfu())
+            return res
         return kb16.install_driver(installer=bundle.driver_installer(self.vendor_dir),
                                    drivers_txt=bundle.drivers_txt(self.vendor_dir),
                                    dfu=self._dfu(),
@@ -780,7 +810,14 @@ class RealPorts:
                           locate=lambda: None)
 
     def kb16_finish(self, instance_id: str) -> str:
+        if self._helper is not None:
+            return self._helper.cycle(instance_id)          # no second prompt
         return kb16.finish_without_replug(instance_id)
+
+    def kb16_release(self) -> None:
+        helper, self._helper = self._helper, None
+        if helper is not None:
+            helper.stop()
 
     def cv11_flash(self, path: str, drive: str) -> cv11.CopyResult:
         return cv11.flash(path, drive)

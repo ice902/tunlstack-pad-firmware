@@ -88,6 +88,9 @@ class FakePorts:
         self.replug_returns = True
         self.finish_result = kb16.FINISH_SENT      # what the KB16 port reset reports
         self.finish_returns = True                 # ...and whether the pad then starts
+        self.install_stays = []                    # kb16_install_driver's ``stay`` per call
+        self.helper_waiting = False                # an elevated helper waits to reset
+        self.finish_via = []                       # per kb16_finish: "helper" | "prompt"
         self.clock = 0.0
         self.key_holds = 0
         self.calls = []
@@ -164,12 +167,16 @@ class FakePorts:
         return self.driver_installed and any(p.pad == "kb16" and p.mode == "bootloader"
                                              for p in self.pads)
 
-    def kb16_install_driver(self):
+    def kb16_install_driver(self, stay=False):
         self.calls.append(("install_driver",))
+        self.install_stays.append(stay)
         status = self.driver_results.pop(0) if self.driver_results else kb16.DRIVER_INSTALLED
         if status == kb16.DRIVER_INSTALLED:
             self.driver_installed = True
-        return kb16.DriverResult(status, status == kb16.DRIVER_INSTALLED and self.kb16_driver_ready())
+        # with ``stay`` the elevated helper waits for the port reset (one prompt)
+        self.helper_waiting = stay and status == kb16.DRIVER_INSTALLED
+        return kb16.DriverResult(status, status == kb16.DRIVER_INSTALLED and self.kb16_driver_ready(),
+                                 helper=self.helper_waiting)
 
     def kb16_flash(self, path, on_attempt):
         self.calls.append(("kb16_flash", path))
@@ -181,13 +188,20 @@ class FakePorts:
         return kb16.FlashResult(True, 1, "Download done.")
 
     def kb16_finish(self, instance_id):
+        # "prompt": a new administrator prompt; "helper": the driver install's helper
         self.calls.append(("kb16_finish", instance_id))
+        self.finish_via.append("helper" if self.helper_waiting else "prompt")
+        self.helper_waiting = False
         if self.finish_result == kb16.FINISH_SENT and self.finish_returns:
             for p in self.pads:
                 if p.pad == "kb16" and p.mode == "dark":
                     p.mode = "app"
                     p.app_ident = devices.OURS[p.pad] if p.firmware != "stock" else p.stock_ident
         return self.finish_result
+
+    def kb16_release(self):
+        self.calls.append(("kb16_release",))
+        self.helper_waiting = False
 
     def cv11_flash(self, path, drive):
         self.calls.append(("cv11_flash", path, drive))

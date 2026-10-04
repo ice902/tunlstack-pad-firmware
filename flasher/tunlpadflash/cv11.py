@@ -164,6 +164,11 @@ def find_uf2_volume(api: Any = None) -> Optional[str]:
 
 
 def _write_through(dst: str, data: bytes) -> None:
+    # The whole image in ONE write call: never chunked, never a progress loop.
+    # The CV11's bootloader resets about 0.5 s after the last block it received
+    # while the UF2 set is still incomplete, and jumps into the half-written
+    # firmware (found in its source for the no-replug work, spike/quiet_copy.py),
+    # so the writer must never pause between blocks. tests/test_cv11.py pins this.
     with open(dst, "wb") as fh:
         fh.write(data)
         fh.flush()
