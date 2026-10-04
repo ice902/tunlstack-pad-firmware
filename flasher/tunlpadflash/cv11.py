@@ -6,6 +6,12 @@ with INFO_UF2.TXT and CURRENT.UF2 (the firmware on the pad, readable only
 from here). Copying a .uf2 file onto the drive writes the firmware; the pad
 restarts as soon as the last block lands and needs one replug to come back.
 
+Nothing here opens the drive as a raw volume (no lock, dismount or eject): the
+copy is one fsync'd write and the bootloader resets itself after the last
+block. A raw read/write volume handle is exactly what Windows' ransomware
+protection (Controlled Folder Access) blocks, with an "Unauthorized changes
+blocked" notice on every flash. tests/test_cv11.py pins this.
+
 Finding the drive is the predicate "a removable drive whose root holds
 INFO_UF2.TXT", narrowed by devices.uf2_info_matches to the CV11's own
 Model/Board-ID lines. The pad itself is identified before it enters flashing
@@ -30,14 +36,6 @@ INFO_MAX_BYTES = 4096
 _DRIVE_REMOVABLE = 2
 _SEM_FAILCRITICALERRORS = 0x0001
 _SEM_NOOPENFILEERRORBOX = 0x8000
-_GENERIC_READ, _GENERIC_WRITE = 0x80000000, 0x40000000
-_FILE_SHARE_READ, _FILE_SHARE_WRITE = 0x1, 0x2
-_OPEN_EXISTING = 3
-_FSCTL_LOCK_VOLUME = 0x00090018
-_FSCTL_DISMOUNT_VOLUME = 0x00090020
-_IOCTL_STORAGE_MEDIA_REMOVAL = 0x002D4804
-_IOCTL_STORAGE_EJECT_MEDIA = 0x002D4808
-_INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
 @dataclass(frozen=True)
@@ -48,7 +46,7 @@ class CopyResult:
 
 
 class _DriveApi:
-    """Drive letters, drive types and the eject sequence (private WinDLL)."""
+    """Drive letters and drive types (private WinDLL). Read-only queries."""
 
     def __init__(self) -> None:
         self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -59,15 +57,6 @@ class _DriveApi:
         k.GetDriveTypeW.argtypes = [wt.LPCWSTR]
         k.SetThreadErrorMode.restype = wt.BOOL
         k.SetThreadErrorMode.argtypes = [wt.DWORD, ctypes.POINTER(wt.DWORD)]
-        k.CreateFileW.restype = wt.HANDLE
-        k.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p,
-                                  wt.DWORD, wt.DWORD, wt.HANDLE]
-        k.DeviceIoControl.restype = wt.BOOL
-        k.DeviceIoControl.argtypes = [wt.HANDLE, wt.DWORD, ctypes.c_void_p, wt.DWORD,
-                                      ctypes.c_void_p, wt.DWORD,
-                                      ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
-        k.CloseHandle.restype = wt.BOOL
-        k.CloseHandle.argtypes = [wt.HANDLE]
 
     @contextlib.contextmanager
     def quiet(self) -> Iterator[None]:
@@ -89,29 +78,6 @@ class _DriveApi:
                 if self.k32.GetDriveTypeW(root) == _DRIVE_REMOVABLE:
                     roots.append(root)
         return roots
-
-    def _ioctl(self, h: int, code: int, inbuf: Any = None, insize: int = 0) -> bool:
-        returned = wt.DWORD(0)
-        return bool(self.k32.DeviceIoControl(h, code, inbuf, insize, None, 0,
-                                             ctypes.byref(returned), None))
-
-    def eject(self, root: str) -> bool:
-        """Lock, dismount and eject the volume. Best effort."""
-        h = self.k32.CreateFileW("\\\\.\\%s" % root.rstrip("\\"),
-                                 _GENERIC_READ | _GENERIC_WRITE,
-                                 _FILE_SHARE_READ | _FILE_SHARE_WRITE, None,
-                                 _OPEN_EXISTING, 0, None)
-        if h in (None, _INVALID_HANDLE):
-            return False
-        try:
-            if not self._ioctl(h, _FSCTL_LOCK_VOLUME):
-                return False
-            self._ioctl(h, _FSCTL_DISMOUNT_VOLUME)
-            allow = ctypes.c_ubyte(0)                # PREVENT_MEDIA_REMOVAL { FALSE }
-            self._ioctl(h, _IOCTL_STORAGE_MEDIA_REMOVAL, ctypes.byref(allow), 1)
-            return self._ioctl(h, _IOCTL_STORAGE_EJECT_MEDIA)
-        finally:
-            self.k32.CloseHandle(h)
 
 
 _api: Optional[_DriveApi] = None
@@ -175,9 +141,9 @@ def _write_through(dst: str, data: bytes) -> None:
         os.fsync(fh.fileno())
 
 
-def flash(uf2_path: str, drive: str, api: Any = None,
+def flash(uf2_path: str, drive: str,
           writer: Optional[Callable[[str, bytes], None]] = None) -> CopyResult:
-    """Copy ``uf2_path`` to the root of ``drive``, then eject (best effort)."""
+    """Copy ``uf2_path`` to the root of ``drive``. No eject: see the module note."""
     with open(uf2_path, "rb") as fh:
         data = fh.read()
     dst = os.path.join(drive, os.path.basename(uf2_path))
@@ -189,8 +155,4 @@ def flash(uf2_path: str, drive: str, api: Any = None,
             # with it. Whether the write took is proven by the PING later.
             return CopyResult(ok=True, uncertain=True, error=str(exc))
         return CopyResult(ok=False, error=str(exc))
-    try:
-        _get_api(api).eject(drive)
-    except Exception:  # noqa: BLE001 - the pad usually resets before the eject
-        pass
     return CopyResult(ok=True)

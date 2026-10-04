@@ -6,7 +6,7 @@ Modules
 devices     which pads are plugged in, in which mode, and what is refused
 ping        the TUNL PING / BOOT commands and the firmware verdict
 kb16        dfu-util and the one-time USB driver for the KB16's flashing mode
-cv11        the CV11's UF2 drive: find it, copy the firmware, eject
+cv11        the CV11's UF2 drive: find it, copy the firmware
 backup      the backups folder (local app data), and the unfinished-flash note
 restore     the original firmware: DOIO's public KB16 image, the CV11 backup
 bundle      the files that travel with the flasher (firmware, helper programs)

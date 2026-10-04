@@ -1,6 +1,9 @@
-"""cv11.py: find the CV11's UF2 drive, copy the firmware, eject. Fake drives are
+"""cv11.py: find the CV11's UF2 drive, copy the firmware. Fake drives are
 temp folders; no real drive is touched."""
+import ast
+import glob
 import os
+import re
 import shutil
 
 from tunlpadflash import cv11
@@ -13,14 +16,9 @@ OTHER_MTKB = "UF2 Bootloader v2.1.1\nModel: MT KB\nBoard-ID: STM32F401-blackpill
 class FakeDrives:
     def __init__(self, roots):
         self.roots = list(roots)
-        self.ejected = []
 
     def removable_roots(self):
         return list(self.roots)
-
-    def eject(self, root):
-        self.ejected.append(root)
-        return True
 
 
 def _drive(tmp_path, name, info=None, current=None):
@@ -60,15 +58,13 @@ def test_read_info_caps_size(tmp_path):
     assert len(cv11.read_info(e)) <= cv11.INFO_MAX_BYTES
 
 
-def test_flash_copies_then_ejects(tmp_path):
+def test_flash_copies_the_image_onto_the_drive(tmp_path):
     drive = _drive(tmp_path, "e", GOOD_INFO)
     img = tmp_path / "tunlstack-cv11-1.0.0.uf2"
     img.write_bytes(b"UF2\n" * 1000)
-    api = FakeDrives([drive])
-    res = cv11.flash(str(img), drive, api=api)
+    res = cv11.flash(str(img), drive)
     assert res.ok and not res.uncertain
     assert (tmp_path / "e" / "tunlstack-cv11-1.0.0.uf2").read_bytes() == img.read_bytes()
-    assert api.ejected == [drive]
 
 
 class _Recorder:
@@ -114,7 +110,7 @@ def test_flash_writes_the_whole_image_in_one_write_call(tmp_path, monkeypatch):
         return _Recorder(fh, log) if "w" in mode else fh
     monkeypatch.setattr(cv11, "open", recording_open, raising=False)
     monkeypatch.setattr(cv11.os, "fsync", lambda fd: log.append(("fsync",)))
-    res = cv11.flash(str(img), drive, api=FakeDrives([drive]))
+    res = cv11.flash(str(img), drive)
     assert res.ok
     writes = [entry for entry in log if entry[0] == "write"]
     assert len(writes) == 1 and writes[0][1] == data
@@ -139,7 +135,7 @@ def test_flash_error_with_drive_still_there_is_a_failure(tmp_path):
     def writer(dst, data):
         raise OSError(28, "No space left on device")
 
-    res = cv11.flash(str(img), drive, api=FakeDrives([drive]), writer=writer)
+    res = cv11.flash(str(img), drive, writer=writer)
     assert not res.ok
     assert "No space" in res.error
 
@@ -155,19 +151,96 @@ def test_flash_error_as_the_drive_vanishes_goes_on_to_verify(tmp_path):
         shutil.rmtree(drive)
         raise OSError(21, "The device is not ready")
 
-    api = FakeDrives([drive])
-    res = cv11.flash(str(img), drive, api=api, writer=writer)
+    res = cv11.flash(str(img), drive, writer=writer)
     assert res.ok and res.uncertain
-    assert api.ejected == []
 
 
-def test_eject_failure_is_ignored(tmp_path):
+# --- No raw volume handle, ever --------------------------------------------
+# rc4 locked, dismounted and ejected the drive after the copy through a
+# GENERIC_READ|GENERIC_WRITE handle on \\.\X:. Windows' ransomware protection
+# (Controlled Folder Access) treats that as a disk-sector change, blocks it
+# and shows "Unauthorized changes blocked" on EVERY CV11 flash (Defender
+# event 1127, the rc4 sitting, 2026-10-04). The eject is gone; these pin it.
+
+_RAW_PREFIXES = ("\\\\.\\", "\\\\?\\", "//./", "//?/")
+
+
+def test_flash_opens_only_the_image_and_the_file_on_the_drive(tmp_path, monkeypatch):
     drive = _drive(tmp_path, "e", GOOD_INFO)
-    img = tmp_path / "x.uf2"
-    img.write_bytes(b"data")
+    img = tmp_path / "tunlstack-cv11-1.0.0.uf2"
+    img.write_bytes(b"UF2\n" * 100)
+    opened = []
+    real_open, real_os_open = open, os.open
 
-    class Boom(FakeDrives):
-        def eject(self, root):
-            raise OSError("eject failed")
+    def recording_open(path, mode="r", *args, **kwargs):
+        opened.append((str(path), mode))
+        return real_open(path, mode, *args, **kwargs)
 
-    assert cv11.flash(str(img), drive, api=Boom([drive])).ok
+    def recording_os_open(path, flags, *args, **kwargs):
+        opened.append((str(path), "os.open"))
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def no_winapi(*args, **kwargs):
+        opened.append(("<Windows drive API>", "loaded"))   # rc4 loaded it to eject
+        raise AssertionError("cv11.flash must not load a Windows API")
+
+    monkeypatch.setattr(cv11, "open", recording_open, raising=False)
+    monkeypatch.setattr(cv11.os, "open", recording_os_open)
+    monkeypatch.setattr(cv11, "_api", None)
+    monkeypatch.setattr(cv11, "_DriveApi", no_winapi)
+    assert cv11.flash(str(img), drive).ok
+    assert opened == [(str(img), "rb"), (os.path.join(drive, img.name), "wb")]
+    assert not any(p.startswith(_RAW_PREFIXES) for p, _ in opened)
+
+
+def test_cv11_source_never_opens_a_raw_volume_or_ejects():
+    with open(cv11.__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    tree = ast.parse(src)
+    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    names |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    for banned in ("CreateFileW", "DeviceIoControl", "eject"):
+        assert banned not in names, banned
+    strings = [n.value for n in ast.walk(tree)
+               if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    assert not any(s.startswith(_RAW_PREFIXES) or "\\\\.\\" in s for s in strings)
+    for code in ("0x00090018", "0x00090020", "0x002d4804", "0x002d4808"):
+        assert code not in src.lower()            # lock, dismount, removal, eject
+    assert not hasattr(cv11._DriveApi, "eject")
+
+
+def test_no_flasher_module_opens_a_drive_volume_or_a_physical_disk():
+    # The only raw handles the flasher may open are HID device paths (winhid)
+    # and the USB hub interface path (usbport, the elevated KB16 port cycle).
+    # Neither is a disk, so Controlled Folder Access does not police them. A
+    # drive-letter volume (\\.\X:), a PhysicalDrive or a volume lock/eject is.
+    import tunlpadflash
+    pkg = os.path.dirname(tunlpadflash.__file__)
+    hits = []
+    for path in sorted(glob.glob(os.path.join(pkg, "*.py"))):
+        with open(path, encoding="utf-8") as fh:
+            for no, line in enumerate(fh, 1):
+                if _DISK_HANDLE.search(line):
+                    hits.append("%s:%d: %s" % (os.path.basename(path), no, line.strip()))
+    assert hits == []
+
+
+# Source text of a volume path in any spelling (escaped, raw, %s/{}/letter),
+# a physical disk, or the volume lock/dismount/eject controls by name or code.
+_DISK_HANDLE = re.compile(
+    r"\\{2,4}[.?]\\{1,2}(%s|\{|[A-Z]:|Volume\{)|PhysicalDrive"
+    r"|FSCTL_LOCK_VOLUME|FSCTL_DISMOUNT_VOLUME|IOCTL_STORAGE_EJECT_MEDIA"
+    r"|0x00090018|0x00090020|0x002D4808", re.I)
+
+
+def test_the_disk_handle_pattern_catches_rc4s_eject_in_any_spelling():
+    # The scan above is only a guard if it matches the shape rc4 shipped.
+    for line in (r'h = self.k32.CreateFileW("\\\\.\\%s" % root.rstrip("\\"),',
+                 r'open(r"\\.\E:", "rb")',
+                 r'path = f"\\\\.\\{root[:2]}"',
+                 r'"\\\\.\\PhysicalDrive1"',
+                 r'self._ioctl(h, _FSCTL_LOCK_VOLUME)'):
+        assert _DISK_HANDLE.search(line), line
+    for line in (r'h = self.k32.CreateFileW(path, GENERIC_READ | GENERIC_WRITE,',
+                 r'root = "%s:\\" % chr(ord("A") + i)'):
+        assert not _DISK_HANDLE.search(line), line
