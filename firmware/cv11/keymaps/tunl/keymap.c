@@ -60,10 +60,6 @@
 #    include "raw_hid.h"
 #endif
 
-/* USB_DRIVER and restart_usb_driver() for the boot-time USB re-announce below.
- * This board is STM32F103, so QMK's ChibiOS USB layer is always the one linked. */
-#include "usb_main.h"
-
 /* ⛔ NO ws2812.h include and NO custom rgb_matrix_driver here. The KB16 keymap
  * needs both because its rules.mk sets RGB_MATRIX_DRIVER = custom for a dirty-gated
  * BIT-BANG wrapper. This board clocks the chain from TIM4_CH4 + DMA1 stream 7 in
@@ -460,70 +456,6 @@ bool rgb_matrix_indicators_user(void) {
     return false;
 }
 #endif
-
-/* ---------------------------------------------------------------------------
- * USB re-announce - recover a failed first enumeration without a cable replug
- *
- * Found 2026-10-03: after a UF2 flash the bootloader resets straight into this
- * firmware, QMK drops D+ for 50 ms and reconnects (init_usb_driver(),
- * tmk_core/protocol/chibios/usb_main.c:342-346), and Windows' FIRST enumeration
- * of the new image fails ("Device Descriptor Request Failed", Code 43). Windows
- * never retries on its own, so until now the pad needed one cable replug.
- *
- * So if the host has not CONFIGURED the pad (SET_CONFIGURATION; ChibiOS state
- * USB_ACTIVE) TL_USB_REANNOUNCE_MS after boot, the pad re-announces itself:
- * QMK's restart_usb_driver() (usb_main.c:349-375) holds D+ low for 50 ms and
- * reconnects, which the host's hub reports as a fresh plug-in. At most
- * TL_USB_REANNOUNCE_MAX tries (~2.5 s, 5 s, 7.5 s after boot), then it stops: a
- * pad on a charger, behind a sleeping host or on a host that really refuses it
- * must not flap forever.
- *
- * Once a host has configured the pad even once, this is inert until the next
- * power-up. It is a boot-time recovery, never a runtime watchdog, so PC sleep,
- * selective suspend and wake behave exactly as before.
- *
- * ⚠ It runs from BOTH hooks below. A host that gave up usually stops talking to
- * the port, the bus goes idle and ChibiOS enters USB_SUSPENDED. QMK then sits in
- * protocol_pre_task()'s suspend loop (tmk_core/protocol/chibios/chibios.c:178-201)
- * where housekeeping_task_user() never runs, but suspend_power_down_user() is
- * called every ~17 ms. restart_usb_driver() leaves USB_SUSPENDED, so the loop
- * exits and the normal main loop resumes.
- *
- * Neither bootloader route is involved: bootmagic is scanned before either hook
- * first runs, and 0x7C BOOT arrives over a configured link, which disarms this.
- * --------------------------------------------------------------------------- */
-#define TL_USB_REANNOUNCE_MS  2500
-#define TL_USB_REANNOUNCE_MAX 3
-
-static bool     tl_usb_configured  = false;
-static uint8_t  tl_usb_reannounces = 0;
-static uint32_t tl_usb_last_try_ms = 0;  // 0 = boot: the timer starts in keyboard_init()
-
-static void tl_usb_reannounce_task(void) {
-    if (tl_usb_configured || tl_usb_reannounces >= TL_USB_REANNOUNCE_MAX) {
-        return;
-    }
-    /* configuration != 0 also catches a host that configured the pad and then
-     * suspended it before this ran (state USB_SUSPENDED, configuration kept). */
-    if (USB_DRIVER.state == USB_ACTIVE || USB_DRIVER.configuration != 0) {
-        tl_usb_configured = true;
-        return;
-    }
-    if (timer_elapsed32(tl_usb_last_try_ms) < TL_USB_REANNOUNCE_MS) {
-        return;
-    }
-    tl_usb_reannounces++;
-    restart_usb_driver(&USB_DRIVER);  // blocks ~50 ms with D+ low; boot-time only
-    tl_usb_last_try_ms = timer_read32();
-}
-
-void housekeeping_task_user(void) {
-    tl_usb_reannounce_task();
-}
-
-void suspend_power_down_user(void) {
-    tl_usb_reannounce_task();
-}
 
 /* ---------------------------------------------------------------------------
  * Init
