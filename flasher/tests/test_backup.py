@@ -244,3 +244,104 @@ def test_journal_round_trip_and_expiry(tmp_path):
     j.clear()
     assert not (tmp_path / "state" / "in-progress.json").exists()
     j.clear()                                            # idempotent
+
+
+# --- Nothing the flasher writes lands in a ransomware-protected folder -------
+# Windows' ransomware protection (Controlled Folder Access) blocks an unsigned
+# program writing to Documents, Desktop, Pictures, Videos, Music and Favorites
+# (and their OneDrive equivalents), and to any raw disk or volume. rc2 tripped
+# it in Documents (backups), rc4 on the CV11's drive (the eject, gone in rc5:
+# test_cv11.py). This asks Windows where those folders really are on this
+# machine (read only) and checks every folder the flasher writes into.
+
+CFA_PROTECTED = {
+    "Documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "Desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "Pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "Videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+    "Music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "Favorites": "{1777F761-68AD-4D8A-87BD-30B759FA33DD}",
+    "OneDrive": "{A52BBA46-E9E1-435F-B3D9-28DAA648C0F6}",
+}
+
+
+def _protected_roots():
+    roots = {}
+    for name, guid in CFA_PROTECTED.items():
+        try:
+            roots[name] = os.path.normcase(os.path.abspath(backup.known_folder(guid)))
+        except OSError:
+            pass                                  # e.g. no OneDrive on this machine
+    return roots
+
+
+def _flasher_write_folders():
+    """Every folder the flasher (or its elevated helper) creates files in, as the
+    release program resolves it, except the CV11's own drive (test_cv11.py)."""
+    import tempfile
+    from tunlpadflash import __main__ as entry, admindir, supportlog
+    temp = tempfile.gettempdir()
+    return {
+        "app-data folder (note, last-command-output.txt)": backup.state_dir(),
+        "backups": backup.backup_dir(),
+        "unfinished-flash note": os.path.dirname(backup.journal_path()),
+        "support log flasher.log": os.path.dirname(supportlog.default_path()),
+        "command-line output": os.path.dirname(os.path.join(entry._state_dir(),
+                                                            entry.OUTPUT_FILE)),
+        "KB16 restore download (controller.restore_image)": os.path.join(temp, "tunlpadflash"),
+        "helper hand-off folder (adminhelper._make_folder)": temp,
+        "driver installer staging (admindir.stage)": admindir.program_data(),
+    }
+
+
+@pytest.mark.skipif(os.name != "nt", reason="asks Windows for its known folders")
+def test_no_flasher_write_folder_is_ransomware_protected():
+    protected = _protected_roots()
+    assert "Documents" in protected and "Desktop" in protected
+    bad = []
+    for what, folder in _flasher_write_folders().items():
+        folder = os.path.normcase(os.path.abspath(folder))
+        for name, root in protected.items():
+            if folder == root or folder.startswith(root.rstrip("\\") + "\\"):
+                bad.append("%s -> %s (inside %s)" % (what, folder, name))
+    assert bad == []
+
+
+def test_the_flasher_write_folders_are_the_audited_ones():
+    # A new write site must join _flasher_write_folders (and the audit) above.
+    import re
+    pkg = Path(backup.__file__).resolve().parent
+    sites = []
+    pat = re.compile(r"open\(.*[\"'](w|wb|a|ab|xb|x)[\"']|\.mkdir\(|makedirs\(|os\.replace\("
+                     r"|shutil\.copy|mkdtemp\(|CreateDirectoryW\(")
+    for path in sorted(pkg.glob("*.py")):
+        for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if pat.search(line) and not line.lstrip().startswith("#"):
+                sites.append("%s:%s" % (path.name, line.strip()))
+    assert len(sites) == len(AUDITED_WRITE_SITES), "\n".join(sites)
+    for site, expected in zip(sites, AUDITED_WRITE_SITES):
+        assert site.startswith(expected), (site, expected)
+
+
+# file:start of the line, in file order. Where each writes: see the comment.
+AUDITED_WRITE_SITES = [
+    "__main__.py:os.makedirs(folder",               # app-data folder
+    "__main__.py:return open(os.path.join(folder, OUTPUT_FILE)",  # last-command-output.txt
+    "admindir.py:if not kernel32.CreateDirectoryW(",  # %ProgramData%, admins-only
+    "admindir.py:shutil.copyfile(",                  # into that folder
+    "adminhelper.py:with open(part",                 # helper folder in %TEMP%
+    "adminhelper.py:os.replace(part",                # same
+    "adminhelper.py:return tempfile.mkdtemp(",       # %TEMP%
+    "backup.py:with open(path, \"xb\")",              # backups, app data
+    "backup.py:self.folder.mkdir(",                  # backups folder, app data
+    "backup.py:self.folder.mkdir(",                  # same
+    "backup.py:self.path.parent.mkdir(",             # unfinished-flash note, app data
+    "backup.py:with open(tmp, \"w\"",                 # same
+    "backup.py:os.replace(tmp",                      # same
+    "cv11.py:with open(dst, \"wb\")",                 # the CV11's UF2 drive (removable)
+    "restore.py:os.makedirs(workdir",                # %TEMP%\tunlpadflash
+    "restore.py:with open(path, \"wb\")",             # same
+    "supportlog.py:os.makedirs(",                    # app-data folder
+    "supportlog.py:os.replace(self.path",            # flasher.log rotation
+    "supportlog.py:with open(self.path, \"a\"",       # flasher.log
+]
