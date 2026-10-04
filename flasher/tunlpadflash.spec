@@ -48,6 +48,18 @@ for name in PROGRAMS:
         problems.append("vendor/bin/%s is missing (run flasher/vendor/fetch_vendor.py)" % name)
 datas.append((str(HERE / "vendor" / "drivers.txt"), "vendor"))
 
+# The elevated helper runs the installer (with drivers.txt) only when its copy
+# matches bundle.PINNED: never ship files it would refuse.
+PINNED = dict(re.findall(r'^\s+(DRIVER_INSTALLER|DRIVERS_TXT): "([0-9a-f]{64})",$',
+                         (HERE / "tunlpadflash" / "bundle.py").read_text(encoding="utf-8"),
+                         re.M))
+for key, path in (("DRIVER_INSTALLER", HERE / "vendor" / "bin" / "qmk_driver_installer.exe"),
+                  ("DRIVERS_TXT", HERE / "vendor" / "drivers.txt")):
+    if key not in PINNED:
+        problems.append("tunlpadflash/bundle.py has no PINNED %s" % key)
+    elif path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() != PINNED[key]:
+        problems.append("%s does not match bundle.PINNED" % path.name)
+
 for pattern in ("*.png",):
     for path in sorted((HERE / "assets").glob(pattern)):
         datas.append((str(path), "assets"))

@@ -3,6 +3,8 @@ administrator prompt per flash (adminhelper.py: driver install + port reset),
 kb16.finish_without_replug, the hidden --cycle-port / --kb16-helper commands,
 usbport's port checks, and the spike's target choice. No hardware: Windows and
 every elevated program are fakes; nothing is elevated, flashed or reset."""
+import functools
+import hashlib
 import io
 import json
 import os
@@ -12,8 +14,9 @@ import pytest
 
 from fakes import FakePorts
 from spike import port_cycle
-from tunlpadflash import adminhelper, bundle, cli, kb16, usbport
+from tunlpadflash import admindir, adminhelper, bundle, cli, kb16, usbport
 from tunlpadflash import controller as C
+from tunlpadflash.devices import UsbDevice
 
 KB16_BOOT_ID = "USB\\VID_1EAF&PID_0003\\x"
 
@@ -478,14 +481,30 @@ class Parent:
         self.closed = True
 
 
+def _staging(root, pins=None):
+    """admindir.stage into numbered folders under ``root`` (no ProgramData, no
+    administrator), with pins for the vendor fixture's files."""
+    made = []
+
+    def make_dir():
+        path = os.path.join(str(root), "admin-%d" % len(made))
+        os.mkdir(path)
+        made.append(path)
+        return path
+    return functools.partial(admindir.stage, pins=pins or FAKE_PINS, make_dir=make_dir), made
+
+
 def _serve(folder, go=None, parent=None, installer=(0, "ok"), lifetime=60.0,
-           vendor_dir=None):
+           vendor_dir=None, stage=None):
     cycled, runs = [], []
     parent = parent or Parent()
     clock = Clock()
+    if stage is None:
+        stage, _made = _staging(os.path.join(os.path.dirname(folder), "staged-root"))
+        os.makedirs(os.path.join(os.path.dirname(folder), "staged-root"), exist_ok=True)
 
-    def runner(argv, timeout, cwd=None):
-        runs.append((argv, cwd))
+    def runner(argv, timeout, cwd=None, env=None):
+        runs.append((argv, cwd, env, sorted(os.listdir(cwd)) if cwd else None))
         return installer
 
     def sleep(s):
@@ -501,17 +520,22 @@ def _serve(folder, go=None, parent=None, installer=(0, "ok"), lifetime=60.0,
 
     code = adminhelper.serve(folder, 4321, vendor_dir=vendor_dir, runner=runner, cycle=cycle,
                              watch=lambda pid: parent, clock=clock, sleep=sleep,
-                             lifetime=lifetime)
+                             lifetime=lifetime, stage=stage)
     return code, cycled, runs, parent
+
+
+FAKE_INSTALLER = b"MZ"
+FAKE_DRIVERS = b"winusb,STM32duino Bootloader,1EAF,0003,x\n"
+FAKE_PINS = {"qmk_driver_installer.exe": hashlib.sha256(FAKE_INSTALLER).hexdigest(),
+             "drivers.txt": hashlib.sha256(FAKE_DRIVERS).hexdigest()}
 
 
 @pytest.fixture
 def vendor(tmp_path):
     v = tmp_path / "vendor"
     v.mkdir()
-    (v / "qmk_driver_installer.exe").write_bytes(b"MZ")
-    (v / "drivers.txt").write_text("winusb,STM32duino Bootloader,1EAF,0003,x\n",
-                                   encoding="utf-8")
+    (v / "qmk_driver_installer.exe").write_bytes(FAKE_INSTALLER)
+    (v / "drivers.txt").write_bytes(FAKE_DRIVERS)
     return str(v)
 
 
@@ -521,11 +545,108 @@ def test_serve_installs_then_resets_only_the_kb16_bootloader_when_asked(tmp_path
     code, cycled, runs, parent = _serve(folder, go={"cycle": KB16_BOOT_ID}, vendor_dir=vendor)
     assert code == usbport.CYCLED
     assert cycled == [(KB16_BOOT_ID, (0x1EAF, 0x0003))]
-    argv, cwd = runs[0]
-    assert argv[0].endswith("qmk_driver_installer.exe") and argv[1:3] == ["--all", "--force"]
-    assert argv[3].endswith("drivers.txt") and cwd == vendor
+    argv, cwd, env, listing = runs[0]
+    assert argv[1:3] == ["--all", "--force"]
+    # run from the checked copy in the administrators-only folder, never the vendor one
+    assert argv[0] == os.path.join(cwd, "qmk_driver_installer.exe")
+    assert argv[3] == os.path.join(cwd, "drivers.txt")
+    assert not cwd.startswith(vendor) and listing == ["drivers.txt", "qmk_driver_installer.exe"]
+    assert env["TMP"] == env["TEMP"] == cwd          # it unpacks the driver files in there too
+    assert not os.path.exists(cwd)                    # deleted after the run
     assert parent.closed
     assert not os.path.exists(os.path.join(folder, adminhelper.DRIVER_FILE))   # tidied
+
+
+def test_serve_refuses_an_installer_that_isnt_the_pinned_one(tmp_path, vendor):
+    folder = str(tmp_path / "s")
+    os.mkdir(folder)
+    os.mkdir(str(tmp_path / "root"))
+    stage, made = _staging(tmp_path / "root")
+    with open(os.path.join(vendor, "qmk_driver_installer.exe"), "ab") as fh:
+        fh.write(b"swapped")                          # changed where the flasher keeps it
+    reported = []
+
+    def sleep(s):
+        reported.append(adminhelper.read_json(os.path.join(folder, adminhelper.DRIVER_FILE)))
+        adminhelper.write_json(os.path.join(folder, adminhelper.GO_FILE), {"cycle": None})
+    code = adminhelper.serve(folder, 4321, vendor_dir=vendor, watch=lambda pid: Parent(),
+                             runner=lambda *a, **k: pytest.fail("never run"), sleep=sleep,
+                             stage=stage)
+    assert code == adminhelper.STOPPED
+    assert reported[0]["status"] == "refused"
+    assert "qmk_driver_installer.exe" in reported[0]["detail"]
+    assert made and not os.path.exists(made[0])     # the copy is gone too
+
+
+def test_run_installer_refuses_a_copy_changed_after_it_was_made(tmp_path, vendor):
+    os.mkdir(str(tmp_path / "root"))
+    made = []
+
+    def make_dir():
+        path = str(tmp_path / "root" / "a")
+        os.mkdir(path)
+        made.append(path)
+        return path
+    real_copy = admindir.shutil.copyfile
+
+    def copy_then_tamper(src, dst):
+        real_copy(src, dst)
+        if dst.endswith("drivers.txt"):
+            with open(dst, "ab") as fh:
+                fh.write(b"evil,line\n")
+    stage = functools.partial(admindir.stage, pins=FAKE_PINS, make_dir=make_dir)
+    old = admindir.shutil.copyfile
+    admindir.shutil.copyfile = copy_then_tamper
+    try:
+        record = adminhelper.run_installer(vendor, runner=lambda *a, **k: pytest.fail("no run"),
+                                           stage=stage)
+    finally:
+        admindir.shutil.copyfile = old
+    assert record["status"] == "refused" and "drivers.txt" in record["detail"]
+    assert not os.path.exists(made[0])
+
+
+def test_run_installer_reports_a_folder_it_cannot_make(vendor):
+    def stage(files):
+        raise OSError(1307, "not elevated")
+    record = adminhelper.run_installer(vendor, runner=lambda *a, **k: pytest.fail("no run"),
+                                       stage=stage)
+    assert record["status"] == "failed" and "safe folder" in record["detail"]
+
+
+def test_run_installer_deletes_the_folder_even_when_the_run_fails(tmp_path, vendor):
+    os.mkdir(str(tmp_path / "root"))
+    stage, made = _staging(tmp_path / "root")
+
+    def runner(argv, timeout, cwd=None, env=None):
+        raise RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        adminhelper.run_installer(vendor, runner=runner, stage=stage)
+    assert made and not os.path.exists(made[0])
+
+
+def test_install_reports_a_refused_installer_and_lets_the_helper_go(tmp_path):
+    proc = FakeProc()
+
+    def start(exe, params, cwd):
+        proc.folder = str(tmp_path / "session")
+        proc.on_poll = _child_reports({"status": "refused", "detail": "pin mismatch"})
+        return kb16.ELEVATE_RAN, proc
+    res, helper, folder = _install(tmp_path, start, ready=False)
+    assert res.status == kb16.DRIVER_REFUSED and res.detail == "pin mismatch"
+    assert helper is None and not res.helper and proc.closed and not folder.exists()
+
+
+def test_install_reports_a_staging_failure_as_a_failed_install(tmp_path):
+    proc = FakeProc()
+
+    def start(exe, params, cwd):
+        proc.folder = str(tmp_path / "session")
+        proc.on_poll = _child_reports({"status": "failed", "detail": "no safe folder"})
+        return kb16.ELEVATE_RAN, proc
+    res, helper, _ = _install(tmp_path, start, ready=False)
+    assert res.status == kb16.DRIVER_FAILED and res.detail == "no safe folder"
+    helper.stop()
 
 
 def test_serve_told_to_stop_resets_nothing(tmp_path, vendor):
@@ -584,7 +705,7 @@ def test_serve_reports_a_missing_installer(tmp_path):
         adminhelper.write_json(os.path.join(folder, adminhelper.GO_FILE), {"cycle": None})
     code = adminhelper.serve(folder, 4321, vendor_dir=str(empty), watch=lambda pid: Parent(),
                              runner=lambda *a, **k: pytest.fail("nothing to run"),
-                             sleep=sleep)
+                             sleep=sleep, stage=lambda files: pytest.fail("nothing to copy"))
     assert code == adminhelper.STOPPED and reported == [{"status": "missing"}]
 
 
@@ -621,17 +742,188 @@ def test_real_ports_route_the_finish_through_the_waiting_helper(monkeypatch):
 def test_real_ports_without_a_helper_prompt_once_at_the_finish(monkeypatch):
     asked = []
     monkeypatch.setattr(kb16, "finish_without_replug",
-                        lambda instance_id: asked.append(instance_id) or kb16.FINISH_SENT)
+                        lambda instance_id, **kw: asked.append(instance_id) or kb16.FINISH_SENT)
     ports = C.RealPorts()
     assert ports.kb16_finish(KB16_BOOT_ID) == kb16.FINISH_SENT
     assert asked == [KB16_BOOT_ID]
 
 
-def test_real_ports_old_path_installs_with_its_own_prompt(monkeypatch):
-    monkeypatch.setattr(kb16, "install_driver",
-                        lambda **kw: kb16.DriverResult(kb16.DRIVER_INSTALLED, True))
-    monkeypatch.setattr(adminhelper, "install_driver", lambda **kw: pytest.fail("no helper"))
-    assert not C.RealPorts().kb16_install_driver(stay=False).helper
+def test_real_ports_without_the_port_reset_still_install_through_the_helper(monkeypatch):
+    # --no-port-reset: the installer still runs from the helper's checked copy;
+    # the helper is let go at once instead of waiting for the reset.
+    helper = FakeHelper()
+    monkeypatch.setattr(adminhelper, "install_driver",
+                        lambda **kw: (kb16.DriverResult(kb16.DRIVER_INSTALLED, True, helper=True),
+                                      helper))
+    ports = C.RealPorts()
+    res = ports.kb16_install_driver(stay=False)
+    assert res.status == kb16.DRIVER_INSTALLED and not res.helper
+    assert helper.stopped == 1
+    monkeypatch.setattr(kb16, "finish_without_replug",
+                        lambda instance_id, **kw: kb16.FINISH_DECLINED)
+    assert ports.kb16_finish(KB16_BOOT_ID) == kb16.FINISH_DECLINED     # not the stopped helper
+    assert helper.cycled == []
+
+
+def test_real_ports_prompts_belong_to_the_owner_window(monkeypatch, tmp_path):
+    owners = []
+
+    def elevate(exe, params, cwd, owner=None):
+        owners.append(("finish", owner))
+        return kb16.ELEVATE_DECLINED, None
+
+    def elevate_start(exe, params, cwd, owner=None):
+        owners.append(("driver", owner))
+        return kb16.ELEVATE_DECLINED, None
+    monkeypatch.setattr(kb16, "elevate", elevate)
+    monkeypatch.setattr(kb16, "elevate_start", elevate_start)
+    (tmp_path / "qmk_driver_installer.exe").write_bytes(b"MZ")
+    ports = C.RealPorts(vendor_dir=str(tmp_path), owner_window=0x5150)
+    assert ports.kb16_finish(KB16_BOOT_ID) == kb16.FINISH_DECLINED
+    assert ports.kb16_install_driver(stay=True).status == kb16.DRIVER_DECLINED
+    ports.owner_window = 0x6160                       # the window sets it once it is up
+    assert ports.kb16_install_driver(stay=False).status == kb16.DRIVER_DECLINED
+    assert owners == [("finish", 0x5150), ("driver", 0x5150), ("driver", 0x6160)]
+    assert C.RealPorts().owner_window is None
+
+
+def test_cli_prompts_belong_to_the_console(monkeypatch, tmp_path):
+    made = []
+
+    def real_ports(**kw):
+        made.append(kw)
+        return FakePorts(tmp_path)
+    monkeypatch.setattr(kb16, "console_window", lambda: 0x77)
+    monkeypatch.setattr(C, "RealPorts", real_ports)
+    assert cli.main(["--list"], out=io.StringIO()) == cli.EXIT_NO_PAD
+    assert made[0]["owner_window"] == 0x77
+
+
+# -- Finish, after the flasher was closed at "Written." --------------------------------
+
+def _written_kb16(ports, action=C.FLASH):
+    """A KB16 whose write finished before the flasher closed: its bootloader waits
+    in dfuMANIFEST-WAIT-RESET (listed as 1EAF:0003, takes no new download)."""
+    pad = ports.add("kb16", "tunl")
+    pad.mode = "waiting"
+    ports.journal.write({"pad": "kb16", "action": action, "app_ident": "D010:1601",
+                         "image_sha256": ports.images["kb16"].sha256, "written": True})
+    return pad
+
+
+def test_the_note_says_written_once_dfu_util_is_done(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    ports.add("kb16", "tunl")
+    notes = []
+
+    def on_step(step):
+        ports.react(step)
+        if step.id in ("write", "finish"):
+            notes.append((step.id, step.body, ports.journal.read()))
+    ctl.on_step = on_step
+    assert ctl.run(C.UPDATE).outcome == C.DONE
+    assert "written" not in notes[0][2]                         # writing: not yet
+    assert [n[2].get("written") for n in notes if n[1] == "Written." or n[0] == "finish"] \
+        == [True, True]
+    assert ports.journal.read() is None                         # cleared once verified
+
+
+def test_finish_after_written_restarts_the_kb16_with_no_second_write(tmp_path):
+    ports, ctl, steps = make(tmp_path)
+    pad = _written_kb16(ports)
+    start = ctl.startup()
+    assert start.id == "interrupted" and "was written" in start.body
+    assert start.actions == ((C.FINISH, "kb16"), (C.RESTORE, "kb16"))
+    res = ctl.run(C.FINISH, "kb16")
+    assert res.outcome == C.DONE, res.step
+    assert ports.written() == []                      # dfu-util never runs again
+    assert list(res.trace) == ["confirm", "finish", "done"]
+    assert ports.finish_via == ["prompt"]             # one administrator prompt
+    assert ("kb16_finish", KB16_BOOT_ID) in ports.calls
+    assert pad.mode == "app" and ports.journal.read() is None
+    confirm = [s for s in steps if s.id == "confirm"][0]
+    assert confirm.title == "Finish flashing your KB16"
+    assert "already written" in confirm.body and "permission" in confirm.body
+
+
+def test_without_the_fix_finish_would_rewrite_a_waiting_pad_and_fail(tmp_path):
+    # What the fake models: dfu-util can't write to a bootloader waiting for its
+    # reset. A note without "written" (closed DURING the write) takes that path.
+    ports, ctl, _ = make(tmp_path)
+    pad = ports.add("kb16", "tunl")
+    pad.mode = "waiting"
+    ports.journal.write({"pad": "kb16", "action": C.FLASH, "app_ident": "D010:1601"})
+    res = ctl.run(C.FINISH, "kb16")
+    assert res.step.id == "write_failed"
+
+
+def test_finish_after_written_declined_asks_for_the_replug(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    _written_kb16(ports)
+    ports.finish_result = kb16.FINISH_DECLINED
+    res = ctl.run(C.FINISH, "kb16")
+    assert res.outcome == C.DONE, res.step
+    assert ports.written() == []
+    assert list(res.trace) == ["confirm", "finish", "instruct_replug", "done"]
+
+
+def test_finish_after_written_without_the_port_reset_asks_for_the_replug(tmp_path):
+    ports, ctl, steps = make(tmp_path, port_reset=False)
+    _written_kb16(ports)
+    res = ctl.run(C.FINISH, "kb16")
+    assert res.outcome == C.DONE and ports.written() == []
+    assert list(res.trace) == ["confirm", "instruct_replug", "done"]
+    assert not [c for c in ports.calls if c[0] == "kb16_finish"]
+    assert "permission" not in [s for s in steps if s.id == "confirm"][0].body
+
+
+def test_finish_after_written_never_resets_beside_another_maple_device(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    _written_kb16(ports)
+    ports.extra_usb.append(UsbDevice("USB\\VID_1EAF&PID_0003\\7", 0x1EAF, 3, 0x0201))
+    res = ctl.run(C.FINISH, "kb16")
+    assert not [c for c in ports.calls if c[0] == "kb16_finish"]
+    assert ports.written() == []
+    assert "instruct_replug" in res.trace
+
+
+def test_finish_after_written_cancelled_writes_and_resets_nothing(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    _written_kb16(ports)
+    ctl.confirm = lambda step: False
+    res = ctl.run(C.FINISH, "kb16")
+    assert res.outcome == C.DECLINED and "flashing mode" in res.step.body
+    assert ports.written() == [] and not [c for c in ports.calls if c[0] == "kb16_finish"]
+    assert ports.journal.read()["written"] is True    # Finish is still offered next time
+
+
+def test_cli_update_on_a_written_kb16_restarts_it(world):
+    _written_kb16(world, action=C.UPDATE)
+    code, text = _cli(world, "--update", "--yes")
+    assert code == cli.EXIT_OK, text
+    assert world.written() == [] and "Starting the new firmware" in text
+
+
+def test_restore_chosen_on_a_written_kb16_is_not_a_finish(tmp_path):
+    # Restore original writes DOIO's image: never skipped as "already written".
+    ports, ctl, _ = make(tmp_path)
+    pad = _written_kb16(ports)
+    pad.mode = "bootloader"                           # e.g. replugged holding the key
+    from fakes import make_restore_image
+    img = make_restore_image(ports, "kb16")
+    res = ctl.run(C.RESTORE, "kb16")
+    assert res.outcome == C.DONE, res.step
+    assert ports.written() == [("kb16_flash", img.path)]
+
+
+def test_a_written_cv11_note_still_copies_again(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    pad = ports.add("cv11", "stock")
+    pad.mode = "bootloader"
+    ports.journal.write({"pad": "cv11", "action": C.FLASH, "app_ident": "45D4:1101",
+                         "written": True})
+    res = ctl.run(C.FINISH, "cv11")
+    assert res.outcome == C.DONE and len(ports.written()) == 1
 
 
 # -- usbport ------------------------------------------------------------------------

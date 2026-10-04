@@ -15,6 +15,11 @@ Restore
     the same path with the original image, no backup, and verify = "stock".
 Finish (a pad found already in flashing mode at startup)
     resume (the unfinished-flash note identifies the pad) -> prepare -> ... -> done
+    KB16 whose write had finished (the note says "written": the flasher was
+    closed before the pad restarted): its bootloader waits for a USB reset and
+    takes no new write, so resume -> confirm -> finish_check -> finish (one
+    administrator prompt; replug when declined or the pad doesn't come back)
+    -> verify -> done. Nothing is written again.
 
 Safety, in the order it applies:
 * the pad is identified in normal mode before it is asked into flashing mode;
@@ -28,6 +33,7 @@ tests pass fakes), and all waiting through ``ports.sleep`` / ``ports.monotonic``
 """
 from __future__ import annotations
 
+import functools
 import os
 import tempfile
 import time
@@ -125,6 +131,7 @@ class _Run:
     baseline_refused: frozenset = frozenset()
     write_started: bool = False
     resumed: bool = False
+    finish_only: bool = False        # a KB16 written by an earlier run: restart it, no write
     is_retry: bool = False
     after: Optional[devices.Found] = None
     trace: List[str] = field(default_factory=list)
@@ -193,10 +200,15 @@ class Controller:
             pad = in_boot[0]
             note = self.ports.journal.read()
             if note and note.get("pad") == pad:
+                if pad == "kb16" and note.get("written") is True:
+                    body = ("The new firmware was written, but the pad hasn't restarted yet. "
+                            "Click Finish to start it, or Restore original to put back the "
+                            "firmware it came with.")
+                else:
+                    body = ("It looks like a flash didn't finish. Click Finish to complete it, "
+                            "or Restore original to put back the firmware it came with.")
                 return self._emit(None, Step(
-                    "interrupted", "Your %s is in flashing mode" % NAME[pad],
-                    "It looks like a flash didn't finish. Click Finish to complete it, or "
-                    "Restore original to put back the firmware it came with.",
+                    "interrupted", "Your %s is in flashing mode" % NAME[pad], body,
                     actions=((FINISH, pad), (RESTORE, pad))))
             return self._emit(None, Step(
                 "bootloader_unknown", "A pad is in flashing mode",
@@ -270,7 +282,7 @@ class Controller:
             "instruct_key_hold": self._instruct_key_hold,
             "wait_bootloader": self._wait_bootloader, "ensure_driver": self._ensure_driver,
             "backup": self._backup, "identity_check": self._identity_check,
-            "write": self._write, "finish": self._finish,
+            "write": self._write, "finish_check": self._finish_check, "finish": self._finish,
             "instruct_replug": self._instruct_replug,
             "wait_app_mode": self._wait_app_mode, "verify": self._verify,
             "done": self._done,
@@ -426,6 +438,13 @@ class Controller:
                 else FLASH
         run.entry = "already"
         run.baseline_refused = frozenset(r.ident for r in det.refused_bootloaders())
+        if pad == "kb16" and note.get("written") is True and run.action == note.get("action"):
+            # That run's dfu-util finished: the bootloader now waits in
+            # dfuMANIFEST-WAIT-RESET, where it takes no new download. A USB reset
+            # (or the replug) starts the firmware already on it.
+            run.finish_only = True
+            run.write_started = True
+            return "confirm"
         return "prepare"
 
     def _prepare(self, run: _Run) -> str:
@@ -452,6 +471,20 @@ class Controller:
 
     def _confirm(self, run: _Run) -> str:
         pad = run.pad
+        if run.finish_only:
+            title = "Finish %s your %s" % ("restoring" if run.action == RESTORE else "flashing",
+                                         NAME[pad])
+            body = "The firmware is already written. The pad only needs to restart."
+            if self.port_reset:
+                body += (" Windows will ask for permission once, so the flasher can restart "
+                         "the pad's USB connection.")
+            step = self._emit(run, Step("confirm", title, body))
+            if not self.confirm(step):
+                raise _Stop(Step("declined", "Cancelled",
+                                 "Your pad stays in flashing mode until it restarts. Run the "
+                                 "flasher again, or unplug the pad and plug it back in.",
+                                 outcome=DECLINED), retry_from=None)
+            return "finish_check"
         if run.action == RESTORE:
             title = "Restore your %s" % NAME[pad]
             body = "The flasher will put the original firmware back on your %s." % FULL_NAME[pad]
@@ -561,6 +594,11 @@ class Controller:
             raise _fail("driver_missing", "This flasher is incomplete",
                         "The USB driver installer is missing. Download the flasher again. "
                         + UNCHANGED, can_retry=False, detail=res.detail)
+        if res.status == kb16.DRIVER_REFUSED:
+            raise _fail("driver_refused", "This flasher is damaged",
+                        "The USB driver installer in this flasher didn't pass its check, so "
+                        "it wasn't run. Download the flasher again. " + UNCHANGED,
+                        can_retry=False, detail=res.detail)
         if res.status == kb16.DRIVER_FAILED and not res.ready:
             raise _fail("driver_failed", "The USB driver wasn't installed",
                         "The USB driver install didn't finish. " + UNCHANGED + " Click Retry "
@@ -631,11 +669,14 @@ class Controller:
                              "device.")
         return "write"
 
+    def _note(self, run: _Run, **extra: Any) -> None:
+        self.ports.journal.write(dict({"pad": run.pad, "action": run.action,
+                                       "app_ident": run.app.ident,
+                                       "image_sha256": run.image.sha256}, **extra))
+
     def _write(self, run: _Run) -> str:
         pad = run.pad
-        self.ports.journal.write({"pad": pad, "action": run.action,
-                                  "app_ident": run.app.ident,
-                                  "image_sha256": run.image.sha256})
+        self._note(run)
         run.write_started = True
         self._emit(run, Step("write", "Writing the firmware",
                              "Don't unplug the pad. This takes under a minute.", progress=0.0))
@@ -659,8 +700,24 @@ class Controller:
                             "Copying the firmware to the pad failed. Unplug the pad, then %s "
                             "while you plug it back in, and click Retry." % HOLD_SHORT[pad],
                             detail=res.error, force_key_hold=True)
+        # The write is complete: a flasher closed from here on resumes with the
+        # restart only (``finish_only``), never a second write.
+        self._note(run, written=True)
         self._emit(run, Step("write", "Writing the firmware", "Written.", progress=1.0))
         if pad == "kb16" and self.port_reset:
+            return "finish"
+        return "instruct_replug"
+
+    def _finish_check(self, run: _Run) -> str:
+        """A KB16 written by an earlier run: its port is reset only when the
+        bootloader is still there and the only 1EAF:0003 device; otherwise (and
+        with ``port_reset`` off) the replug."""
+        pad = run.pad
+        snap = self.ports.scan(hid=False)
+        found = devices.classify(snap, seen={pad}).bootloaders(pad)
+        maple = [d for d in snap.usb if (d.vid, d.pid) == devices.KB16_BOOTLOADER]
+        if self.port_reset and len(found) == 1 and len(maple) == 1:
+            run.boot = found[0]
             return "finish"
         return "instruct_replug"
 
@@ -755,9 +812,13 @@ class RealPorts:
 
     def __init__(self, firmware_dir: Optional[str] = None, vendor_dir: Optional[str] = None,
                  backup_folder: Optional[str] = None, journal_file: Optional[str] = None,
-                 hid_module: Any = None) -> None:
+                 hid_module: Any = None, owner_window: Optional[int] = None) -> None:
         self.firmware_dir = firmware_dir
         self.vendor_dir = vendor_dir
+        # The window every administrator prompt belongs to, so Windows shows the
+        # prompt in front: the flasher's window (ui.py sets it once the window is
+        # up), or the console the command line runs in. None: no owner.
+        self.owner_window = owner_window
         self._hid = hid_module
         self._backup_folder = backup_folder
         self._journal_file = journal_file
@@ -793,17 +854,20 @@ class RealPorts:
         return kb16.driver_ready(dfu=self._dfu())
 
     def kb16_install_driver(self, stay: bool = False) -> kb16.DriverResult:
-        """``stay``: install through the elevated helper, which then waits to
-        reset the pad's port after the write (one prompt for both)."""
+        """The driver, through the elevated helper (adminhelper.py), which runs a
+        checked copy of the installer from an administrators-only folder.
+        ``stay``: the helper then waits to reset the pad's port after the write
+        (one prompt for both); otherwise it is let go at once."""
+        self.kb16_release()
+        start = functools.partial(kb16.elevate_start, owner=self.owner_window)
+        res, helper = adminhelper.install_driver(vendor_dir=self.vendor_dir, dfu=self._dfu(),
+                                                 start=start)
         if stay:
-            self.kb16_release()
-            res, self._helper = adminhelper.install_driver(vendor_dir=self.vendor_dir,
-                                                           dfu=self._dfu())
+            self._helper = helper
             return res
-        return kb16.install_driver(installer=bundle.driver_installer(self.vendor_dir),
-                                   drivers_txt=bundle.drivers_txt(self.vendor_dir),
-                                   dfu=self._dfu(),
-                                   locate_installer=lambda: None)
+        if helper is not None:
+            helper.stop()
+        return replace(res, helper=False)
 
     def kb16_flash(self, path: str, on_attempt: Callable[[int, int], None]) -> kb16.FlashResult:
         return kb16.flash(path, dfu=self._dfu(), on_attempt=on_attempt,
@@ -812,7 +876,8 @@ class RealPorts:
     def kb16_finish(self, instance_id: str) -> str:
         if self._helper is not None:
             return self._helper.cycle(instance_id)          # no second prompt
-        return kb16.finish_without_replug(instance_id)
+        return kb16.finish_without_replug(
+            instance_id, elevate=functools.partial(kb16.elevate, owner=self.owner_window))
 
     def kb16_release(self) -> None:
         helper, self._helper = self._helper, None

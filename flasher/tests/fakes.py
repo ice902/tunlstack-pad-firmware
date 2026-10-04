@@ -21,7 +21,10 @@ class FakePad:
             app_ident = devices.OURS[pad] if firmware != "stock" else STOCK_IDENT[pad]
         self.stock_ident = app_ident if firmware == "stock" else STOCK_IDENT[pad]
         self.app_ident = app_ident
-        self.mode = "app"                           # app | bootloader | dark | gone
+        self.mode = "app"                           # app | bootloader | waiting | dark | gone
+        # waiting (KB16): written, its bootloader in dfuMANIFEST-WAIT-RESET: still
+        # listed as 1EAF:0003, but it takes no new download; a reset or replug
+        # starts the firmware on it
         self.path = ("hid#%s#%d" % (pad, n)).encode()
         self.current = b"STOCK-CV11-IMAGE" * 64      # what CURRENT.UF2 holds
         self.drive = None
@@ -42,7 +45,7 @@ class FakePad:
                         "usage": 0x06, "path": self.path + b"-kbd"})
             hid.append({"vendor_id": vid, "product_id": pid, "usage_page": 0xFF60,
                         "usage": 0x61, "path": self.path})
-        elif self.mode == "bootloader":
+        elif self.mode in ("bootloader", "waiting"):
             if self.pad == "kb16":
                 usb.append(UsbDevice("USB\\VID_1EAF&PID_0003\\x", 0x1EAF, 0x0003, 0x0201,
                                      "WinUSB" if self.world.driver_installed else ""))
@@ -130,7 +133,7 @@ class FakePorts:
                         p.mode = "gone"
         if step.id == "instruct_replug" and self.replug_returns:
             for p in self.pads:
-                if p.mode == "dark":
+                if p.mode in ("dark", "waiting"):
                     p.mode = "app"
                     p.app_ident = devices.OURS[p.pad] if p.firmware != "stock" else p.stock_ident
 
@@ -181,9 +184,10 @@ class FakePorts:
     def kb16_flash(self, path, on_attempt):
         self.calls.append(("kb16_flash", path))
         on_attempt(1, 20)
-        if not self.flash_ok or not self.driver_installed:
+        ready = [p for p in self.pads if p.pad == "kb16" and p.mode == "bootloader"]
+        if not self.flash_ok or not self.driver_installed or not ready:
             return kb16.FlashResult(False, 20, "No DFU capable USB device available")
-        p = [p for p in self.pads if p.pad == "kb16" and p.mode == "bootloader"][0]
+        p = ready[0]
         p.write_image(path)
         return kb16.FlashResult(True, 1, "Download done.")
 
@@ -194,7 +198,7 @@ class FakePorts:
         self.helper_waiting = False
         if self.finish_result == kb16.FINISH_SENT and self.finish_returns:
             for p in self.pads:
-                if p.pad == "kb16" and p.mode == "dark":
+                if p.pad == "kb16" and p.mode in ("dark", "waiting"):
                     p.mode = "app"
                     p.app_ident = devices.OURS[p.pad] if p.firmware != "stock" else p.stock_ident
         return self.finish_result

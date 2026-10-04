@@ -32,7 +32,7 @@ import argparse
 import sys
 from typing import Any, Callable, List, Optional
 
-from . import __version__, adminhelper, controller as C, devices, ping, usbport
+from . import __version__, adminhelper, controller as C, devices, kb16, ping, usbport
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -186,7 +186,9 @@ def main(argv: Optional[List[str]] = None, ports: Any = None, out: Any = None,
         out.write("--from only goes with --restore.\n")
         return EXIT_USAGE
     if ports is None:
-        ports = C.RealPorts(firmware_dir=args.firmware_dir, vendor_dir=args.vendor_dir)
+        # Administrator prompts belong to the console this runs in (None: none).
+        ports = C.RealPorts(firmware_dir=args.firmware_dir, vendor_dir=args.vendor_dir,
+                            owner_window=kb16.console_window())
     ctl = C.Controller(ports, on_step=lambda step: _print_step(out, step),
                        confirm=_confirm_fn(args.yes, out, stdin),
                        port_reset=not args.no_port_reset)

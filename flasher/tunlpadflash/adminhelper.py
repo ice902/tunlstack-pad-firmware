@@ -10,7 +10,13 @@ prompt covers both.
 
       --kb16-helper <folder> --parent <pid> [--vendor-dir <folder>]
 
-  It runs the driver installer, reports, and waits. After the write the
+  It runs the driver installer, reports, and waits. The installer and its
+  drivers.txt are never run from where the flasher keeps them (the release
+  program's unpack folder, which any program the user runs can write to): the
+  helper copies them into a new folder only administrators can change
+  (admindir.py), checks each copy against its pinned SHA-256, runs the copy with
+  that folder as its temporary folder too (it unpacks the driver files there),
+  and deletes the folder. A copy that isn't the pinned file is not run. After the write the
   flasher (not elevated) asks it to reset the port the bootloader sits on. It
   does so only when the hub reports the expected 1EAF:0003 on that port, never
   on a port holding a DOIO pad in normal mode (usbport.cycle_instance), then
@@ -29,6 +35,7 @@ program started through the administrator prompt can't be handed pipes):
 
     driver.json   helper -> flasher   {"status": "ran", "code": <installer exit code>}
                                        or {"status": "missing"}
+                                       or {"status": "refused" | "failed", "detail": ...}
     go.json       flasher -> helper   {"cycle": "<instance id>"} or {"cycle": null}
 
 Each file is written whole under another name, then renamed into place. The
@@ -42,9 +49,9 @@ import os
 import shutil
 import tempfile
 import time
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
-from . import bundle, devices, kb16, usbport
+from . import admindir, bundle, devices, kb16, usbport
 
 DRIVER_FILE = "driver.json"
 GO_FILE = "go.json"
@@ -194,12 +201,18 @@ def install_driver(vendor_dir: Optional[str] = None, dfu: Optional[str] = None,
                                  "the installer could not start (error %s)" % proc), None
     helper: Optional[Helper] = Helper(folder, proc, clock=clock, sleep=sleep)
     record = helper.wait_driver()
-    if record is not None and record.get("status") == "missing":
+    status = record.get("status") if record is not None else None
+    if status == "missing":
         helper.stop()
         return missing, None
+    if status == "refused":
+        helper.stop()
+        return kb16.DriverResult(kb16.DRIVER_REFUSED, False, str(record.get("detail") or "")), None
     ready = kb16.driver_ready(dfu=dfu, runner=runner)
     code = record.get("code") if record is not None else None
-    if record is None:
+    if status == "failed":
+        result, detail = kb16.DRIVER_FAILED, str(record.get("detail") or "")
+    elif record is None:
         result, detail = kb16.DRIVER_FAILED, ("the installer didn't report back (helper exit "
                                               "code %s)" % proc.poll())
     elif code != 0:
@@ -214,15 +227,33 @@ def install_driver(vendor_dir: Optional[str] = None, dfu: Optional[str] = None,
 
 # -- the helper's side (elevated) ------------------------------------------------------
 
-def run_installer(vendor_dir: Optional[str] = None, runner: kb16.Runner = kb16.run) -> dict:
+def run_installer(vendor_dir: Optional[str] = None, runner: kb16.Runner = kb16.run,
+                  stage: Callable[[List[Tuple[str, str]]], str] = admindir.stage,
+                  unstage: Callable[[str], None] = admindir.remove) -> dict:
     """Bind WinUSB to 1EAF:0003 with the bundled installer and drivers.txt (this
-    process is already elevated, so no prompt of its own)."""
+    process is already elevated, so no prompt of its own), run from a checked
+    copy in an administrators-only folder (admindir.py), never from where the
+    flasher keeps them."""
     installer = bundle.driver_installer(vendor_dir)
     if not installer:
         return {"status": "missing"}
-    drivers = os.path.abspath(bundle.drivers_txt(vendor_dir))
-    code, out = runner([installer, "--all", "--force", drivers],
-                       kb16.INSTALL_TIMEOUT_MS / 1000.0, cwd=os.path.dirname(drivers))
+    try:
+        folder = stage([(installer, bundle.DRIVER_INSTALLER),
+                        (bundle.drivers_txt(vendor_dir), bundle.DRIVERS_TXT)])
+    except admindir.Refused as exc:
+        return {"status": "refused", "detail": str(exc)[-500:]}
+    except OSError as exc:
+        return {"status": "failed", "detail": ("the installer couldn't be copied to a safe "
+                                               "folder: %s" % exc)[-500:]}
+    try:
+        # qmk_driver_installer unpacks the driver files into %TEMP%\qmk_driver and
+        # runs them from there: that folder sits inside ours too.
+        env = dict(os.environ, TMP=folder, TEMP=folder)
+        code, out = runner([os.path.join(folder, bundle.DRIVER_INSTALLER), "--all", "--force",
+                            os.path.join(folder, bundle.DRIVERS_TXT)],
+                           kb16.INSTALL_TIMEOUT_MS / 1000.0, cwd=folder, env=env)
+    finally:
+        unstage(folder)
     return {"status": "ran", "code": code, "output": (out or "")[-2000:]}
 
 
@@ -230,7 +261,8 @@ def serve(folder: str, parent_pid: int, vendor_dir: Optional[str] = None,
           runner: kb16.Runner = kb16.run,
           cycle: Callable[..., Tuple[int, str]] = usbport.cycle_instance,
           watch: Callable[[int], Any] = kb16.open_process, clock: Clock = time.monotonic,
-          sleep: Sleep = time.sleep, lifetime: float = LIFETIME_S) -> int:
+          sleep: Sleep = time.sleep, lifetime: float = LIFETIME_S,
+          stage: Callable[[List[Tuple[str, str]]], str] = admindir.stage) -> int:
     """``--kb16-helper``: install the driver, wait for the flasher's word, reset
     the KB16 bootloader's port only when asked. Returns the exit code."""
     if not folder or not os.path.isdir(folder):
@@ -243,7 +275,7 @@ def serve(folder: str, parent_pid: int, vendor_dir: Optional[str] = None,
         if parent.poll() is not None:
             return STOPPED
         try:
-            write_json(driver_path, run_installer(vendor_dir, runner))
+            write_json(driver_path, run_installer(vendor_dir, runner, stage=stage))
         except OSError:
             return usbport.FAILED
         deadline = clock() + lifetime

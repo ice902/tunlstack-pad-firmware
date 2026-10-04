@@ -156,3 +156,18 @@ def test_generated_folders_are_ignored():
     ignored = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
     for line in ("flasher/vendor/bin/", "flasher/vendor/src/", "flasher/build/"):
         assert line in ignored, line
+
+
+# -- the pins the elevated helper checks its copies against -------------------------
+
+def test_bundle_pins_match_fetch_vendor_and_the_drivers_list():
+    from tunlpadflash import bundle
+    pinned = {dl.name: dl.sha256 for dl in fv.DOWNLOADS if dl.folder == "bin"}
+    assert bundle.PINNED["qmk_driver_installer.exe"] == pinned["qmk_driver_installer.exe"]
+    drivers = (FLASHER / "vendor" / "drivers.txt").read_bytes()
+    assert bundle.PINNED["drivers.txt"] == _sha(drivers)
+
+
+def test_release_build_refuses_files_the_helper_would_refuse():
+    spec = (FLASHER / "tunlpadflash.spec").read_text(encoding="utf-8")
+    assert "PINNED" in spec

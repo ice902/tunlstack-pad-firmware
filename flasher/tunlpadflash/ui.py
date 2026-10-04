@@ -163,6 +163,31 @@ PAD = 24
 FONT = "Segoe UI"
 
 
+_GA_ROOT = 2
+
+
+def _root_ancestor(hwnd: int) -> Optional[int]:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    return user32.GetAncestor(hwnd, _GA_ROOT)
+
+
+def window_handle(root: Any,
+                  ancestor: Callable[[int], Optional[int]] = _root_ancestor) -> Optional[int]:
+    """The handle of the top-level window Windows sees for ``root``. Tk draws
+    the window's contents in a child window inside it (``winfo_id``)."""
+    try:
+        root.update_idletasks()
+        inner = int(root.winfo_id())
+    except Exception:  # noqa: BLE001 - no window, no owner
+        return None
+    try:
+        return ancestor(inner) or inner
+    except (OSError, AttributeError):
+        return inner
+
+
 def _dpi_aware() -> None:
     """Sharp text on scaled displays: tell Windows the window scales itself."""
     try:
@@ -228,8 +253,16 @@ class Window:
         self.render(LOOKING)
         self._center()
         root.deiconify()
+        self._own_prompts()
         self._job(LOOK)
         root.after(50, self._pump)
+
+    def _own_prompts(self) -> None:
+        """Every administrator prompt belongs to this window, so Windows shows it
+        in front rather than only flashing on the taskbar (the prompts are asked
+        for from the worker thread). Read here, on the window's own thread."""
+        if hasattr(self.ctl.ports, "owner_window"):
+            self.ctl.ports.owner_window = window_handle(self.root)
 
     # -- sizes ---------------------------------------------------------------
 

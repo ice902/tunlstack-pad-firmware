@@ -1,5 +1,7 @@
-"""kb16.py: dfu-util argv + retries, the driver check, the one-prompt driver
-install. dfu-util and the installer are fakes; nothing is run."""
+"""kb16.py: dfu-util argv + retries, the driver check, the administrator prompt
+and the window it belongs to. dfu-util and ShellExecuteExW are fakes; nothing
+is run or elevated."""
+import ctypes
 from pathlib import Path
 
 from tunlpadflash import kb16
@@ -72,56 +74,70 @@ def test_driver_ready_reads_the_dfu_util_listing():
     assert not kb16.driver_ready(dfu=None, runner=Runner([]), locate=lambda: None)
 
 
-class Elevate:
-    def __init__(self, outcome):
-        self.outcome = outcome
-        self.calls = []
+class Execute:
+    """ShellExecuteExW, played: records what the prompt would be asked with."""
 
-    def __call__(self, exe, params, cwd):
-        self.calls.append((exe, params, cwd))
-        return self.outcome
+    def __init__(self, ok=True, err=0, process=0x99):
+        self.ok, self.err, self.process = ok, err, process
+        self.seen = []
 
-
-def test_install_driver_runs_the_installer_elevated_with_the_bundled_list(tmp_path):
-    drivers = tmp_path / "drivers.txt"
-    drivers.write_text("winusb,STM32duino Bootloader,1EAF,0003,x\n", encoding="utf-8")
-    elevate = Elevate((kb16.ELEVATE_RAN, 0))
-    res = kb16.install_driver(installer="C:\\b\\qmk_driver_installer.exe",
-                              drivers_txt=str(drivers), elevate=elevate,
-                              dfu="dfu.exe", runner=Runner([(0, LISTING_READY)]))
-    assert res.status == kb16.DRIVER_INSTALLED and res.ready
-    exe, params, cwd = elevate.calls[0]
-    assert exe == "C:\\b\\qmk_driver_installer.exe"
-    assert params == '--all --force "%s"' % drivers
-    assert cwd == str(tmp_path)
+    def __call__(self, info):
+        self.seen.append({"hwnd": info.hwnd, "verb": info.lpVerb, "file": info.lpFile,
+                          "params": info.lpParameters, "dir": info.lpDirectory})
+        if not self.ok:
+            ctypes.set_last_error(self.err)
+            return False
+        info.hProcess = self.process
+        return True
 
 
-def test_install_driver_declined():
-    elevate = Elevate((kb16.ELEVATE_DECLINED, None))
-    runner = Runner([])
-    res = kb16.install_driver(installer="i.exe", drivers_txt="d.txt", elevate=elevate,
-                              dfu="dfu.exe", runner=runner)
-    assert res.status == kb16.DRIVER_DECLINED and not res.ready
-    assert runner.calls == []
+def test_the_administrator_prompt_belongs_to_the_owner_window():
+    ex = Execute()
+    assert kb16._runas("C:\\f\\x.exe", "--y", "C:\\f", owner=0x1234, execute=ex) == \
+        (kb16.ELEVATE_RAN, 0x99)
+    assert ex.seen == [{"hwnd": 0x1234, "verb": "runas", "file": "C:\\f\\x.exe",
+                        "params": "--y", "dir": "C:\\f"}]
 
 
-def test_install_driver_failed_exit_code_rechecks():
-    res = kb16.install_driver(installer="i.exe", drivers_txt="d.txt",
-                              elevate=Elevate((kb16.ELEVATE_RAN, 3)),
-                              dfu="dfu.exe", runner=Runner([(0, LISTING_NONE)]))
-    assert res.status == kb16.DRIVER_FAILED and not res.ready
-    assert "3" in res.detail
+def test_without_an_owner_the_prompt_has_none():
+    ex = Execute()
+    kb16._runas("x.exe", "", "C:\\", execute=ex)
+    assert ex.seen[0]["hwnd"] is None
 
 
-def test_install_driver_installed_but_pad_left_flashing_mode():
-    res = kb16.install_driver(installer="i.exe", drivers_txt="d.txt",
-                              elevate=Elevate((kb16.ELEVATE_RAN, 0)),
-                              dfu="dfu.exe", runner=Runner([(0, LISTING_NONE)]))
-    assert res.status == kb16.DRIVER_INSTALLED and not res.ready
+def test_prompt_declined_or_failed():
+    assert kb16._runas("x.exe", "", "C:\\", owner=1, execute=Execute(False, 1223)) == \
+        (kb16.ELEVATE_DECLINED, None)
+    assert kb16._runas("x.exe", "", "C:\\", owner=1, execute=Execute(False, 5)) == \
+        (kb16.ELEVATE_FAILED, 5)
 
 
-def test_install_driver_missing_installer():
-    res = kb16.install_driver(installer=None, drivers_txt="d.txt",
-                              elevate=Elevate((kb16.ELEVATE_RAN, 0)), dfu="dfu.exe",
-                              runner=Runner([]), locate_installer=lambda: None)
-    assert res.status == kb16.DRIVER_MISSING
+def test_elevate_and_elevate_start_pass_the_owner_on(monkeypatch):
+    seen = []
+
+    def runas(exe, params, cwd, owner=None):
+        seen.append(owner)
+        return kb16.ELEVATE_DECLINED, None
+    monkeypatch.setattr(kb16, "_runas", runas)
+    assert kb16.elevate("a.exe", "", "C:\\", owner=7) == (kb16.ELEVATE_DECLINED, None)
+    assert kb16.elevate_start("a.exe", "", "C:\\", owner=8) == (kb16.ELEVATE_DECLINED, None)
+    assert kb16.elevate("a.exe", "", "C:\\") == (kb16.ELEVATE_DECLINED, None)
+    assert seen == [7, 8, None]
+
+
+def test_console_window_is_a_handle_or_none():
+    hwnd = kb16.console_window()
+    assert hwnd is None or (isinstance(hwnd, int) and hwnd > 0)
+
+
+def test_the_installer_is_never_elevated_straight_from_the_unpack_folder():
+    # The driver install goes through the elevated helper (adminhelper.py), which
+    # runs a checked copy from an administrators-only folder.
+    assert not hasattr(kb16, "install_driver")
+
+
+def test_no_test_can_reach_the_real_prompt():
+    # conftest.py replaces ShellExecuteExW for every test; the default goes through it.
+    import pytest
+    with pytest.raises(AssertionError, match="real administrator prompt"):
+        kb16._runas("x.exe", "--y", "C:\\")

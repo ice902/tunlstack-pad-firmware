@@ -223,3 +223,37 @@ def test_arguments_run_the_command_line_and_none_open_the_window(monkeypatch):
     assert entry.run(["--list"]) == 7
     assert entry.run([]) == 0
     assert seen == [("cli", ["--list"]), ("ui",)]
+
+
+# -- the administrator prompts belong to the window -----------------------------------
+
+class _Root:
+    def __init__(self, inner=0x10, broken=False):
+        self.inner, self.broken = inner, broken
+
+    def update_idletasks(self):
+        if self.broken:
+            raise RuntimeError("the window is gone")
+
+    def winfo_id(self):
+        return self.inner
+
+
+def test_window_handle_is_the_top_level_window_around_tks_child():
+    assert ui.window_handle(_Root(), ancestor=lambda h: 0x20 if h == 0x10 else None) == 0x20
+    assert ui.window_handle(_Root(), ancestor=lambda h: None) == 0x10
+    assert ui.window_handle(_Root(broken=True), ancestor=lambda h: 1) is None
+
+
+def test_the_window_hands_its_handle_to_the_ports(monkeypatch):
+    class Stub:
+        pass
+    win = Stub()
+    win.root = _Root()
+    win.ctl = Stub()
+    win.ctl.ports = C.RealPorts()
+    monkeypatch.setattr(ui, "window_handle", lambda root: 0x4242)
+    ui.Window._own_prompts(win)
+    assert win.ctl.ports.owner_window == 0x4242
+    win.ctl.ports = object()                     # ports without prompts: left alone
+    ui.Window._own_prompts(win)

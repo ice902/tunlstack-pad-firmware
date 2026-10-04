@@ -12,9 +12,9 @@ dfu-util exiting 0. (While the top-left key is held, the pad keeps
 re-entering flashing mode, which gives every attempt a chance.)
 
 The bootloader has no Windows driver of its own. dfu-util needs WinUSB bound
-to it, once per PC: ``install_driver`` runs the bundled qmk_driver_installer
-elevated (one administrator prompt) with a drivers.txt that lists only this
-bootloader.
+to it, once per PC: the bundled qmk_driver_installer, with a drivers.txt that
+lists only this bootloader, run by the flasher's elevated helper (adminhelper.py:
+one administrator prompt) from a folder only administrators can change.
 
 After a download the bootloader waits in dfuMANIFEST-WAIT-RESET and starts the
 new firmware only on a USB bus reset (or power-on). ``-R`` asks libusb for that
@@ -34,7 +34,7 @@ import sys
 import time
 from ctypes import wintypes as wt
 from dataclasses import dataclass
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import bundle
 
@@ -50,6 +50,7 @@ DRIVER_INSTALLED = "installed"
 DRIVER_DECLINED = "declined"     # the administrator prompt was answered No
 DRIVER_FAILED = "failed"
 DRIVER_MISSING = "missing"       # the installer isn't bundled
+DRIVER_REFUSED = "refused"       # a bundled file isn't the pinned one: not run
 
 ELEVATE_RAN = "ran"
 ELEVATE_DECLINED = "declined"
@@ -82,11 +83,12 @@ class DriverResult:
                                  # the write, with no second prompt (adminhelper.py)
 
 
-def run(argv: List[str], timeout: float, cwd: Optional[str] = None) -> Tuple[int, str]:
+def run(argv: List[str], timeout: float, cwd: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Run a helper program without a console window: (exit code, output)."""
     try:
         proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd,
+                              stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd, env=env,
                               encoding="utf-8", errors="replace",
                               creationflags=_CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -210,21 +212,43 @@ def open_process(pid: int) -> Optional[Process]:
     return Process(handle) if handle else None
 
 
-def _runas(exe: str, params: str, cwd: str) -> Tuple[str, Any]:
-    """Start ``exe`` through the administrator prompt. (ELEVATE_RAN, process
-    handle) | (ELEVATE_DECLINED, None) | (ELEVATE_FAILED, error code)."""
+def console_window() -> Optional[int]:
+    """The console window this process writes to (the command line), else None."""
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetConsoleWindow.restype = wt.HWND
+        k.GetConsoleWindow.argtypes = []
+        return k.GetConsoleWindow() or None
+    except (OSError, AttributeError):
+        return None
+
+
+def _shell_execute(info: Any) -> bool:
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     shell32.ShellExecuteExW.restype = wt.BOOL
     shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_SHELLEXECUTEINFOW)]
+    return bool(shell32.ShellExecuteExW(ctypes.byref(info)))
+
+
+def _runas(exe: str, params: str, cwd: str, owner: Optional[int] = None,
+           execute: Optional[Callable[[Any], bool]] = None) -> Tuple[str, Any]:
+    """Start ``exe`` through the administrator prompt. (ELEVATE_RAN, process
+    handle) | (ELEVATE_DECLINED, None) | (ELEVATE_FAILED, error code).
+
+    ``owner``: the window the prompt belongs to (the flasher's window, or the
+    console it runs in). Windows brings the prompt to the front over its owner;
+    with no owner, a prompt asked for from a worker thread may only flash on the
+    taskbar."""
     info = _SHELLEXECUTEINFOW()
     info.cbSize = ctypes.sizeof(info)
     info.fMask = _SEE_MASK_NOCLOSEPROCESS | _SEE_MASK_NOASYNC | _SEE_MASK_FLAG_NO_UI
+    info.hwnd = owner or None
     info.lpVerb = "runas"
     info.lpFile = exe
     info.lpParameters = params
     info.lpDirectory = cwd
     info.nShow = _SW_HIDE
-    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+    if not (execute or _shell_execute)(info):          # looked up now: tests replace it
         err = ctypes.get_last_error()
         if err == _ERROR_CANCELLED:
             return ELEVATE_DECLINED, None
@@ -234,10 +258,11 @@ def _runas(exe: str, params: str, cwd: str) -> Tuple[str, Any]:
     return ELEVATE_RAN, info.hProcess
 
 
-def elevate(exe: str, params: str, cwd: str) -> Tuple[str, Optional[int]]:
-    """Run ``exe`` through the administrator prompt and wait for it.
-    (ELEVATE_RAN, exit code) | (ELEVATE_DECLINED, None) | (ELEVATE_FAILED, code)."""
-    status, handle = _runas(exe, params, cwd)
+def elevate(exe: str, params: str, cwd: str,
+            owner: Optional[int] = None) -> Tuple[str, Optional[int]]:
+    """Run ``exe`` through the administrator prompt (over ``owner``) and wait for
+    it. (ELEVATE_RAN, exit code) | (ELEVATE_DECLINED, None) | (ELEVATE_FAILED, code)."""
+    status, handle = _runas(exe, params, cwd, owner)
     if status != ELEVATE_RAN:
         return status, handle
     k32 = _k32()
@@ -252,37 +277,14 @@ def elevate(exe: str, params: str, cwd: str) -> Tuple[str, Optional[int]]:
         k32.CloseHandle(handle)
 
 
-def elevate_start(exe: str, params: str, cwd: str) -> Tuple[str, Any]:
-    """Start ``exe`` through the administrator prompt and return at once.
-    (ELEVATE_RAN, Process) | (ELEVATE_DECLINED, None) | (ELEVATE_FAILED, error code)."""
-    status, handle = _runas(exe, params, cwd)
+def elevate_start(exe: str, params: str, cwd: str,
+                  owner: Optional[int] = None) -> Tuple[str, Any]:
+    """Start ``exe`` through the administrator prompt (over ``owner``) and return
+    at once. (ELEVATE_RAN, Process) | (ELEVATE_DECLINED, None) | (ELEVATE_FAILED, code)."""
+    status, handle = _runas(exe, params, cwd, owner)
     if status != ELEVATE_RAN:
         return status, handle
     return ELEVATE_RAN, Process(handle)
-
-
-def install_driver(installer: Optional[str] = None, drivers_txt: Optional[str] = None,
-                   elevate: Callable[[str, str, str], Tuple[str, Optional[int]]] = elevate,
-                   dfu: Optional[str] = None, runner: Runner = run,
-                   locate_installer: Callable[[], Optional[str]] = bundle.driver_installer
-                   ) -> DriverResult:
-    """One administrator prompt: bind WinUSB to 1EAF:0003, then re-check."""
-    installer = installer or locate_installer()
-    if not installer:
-        return DriverResult(DRIVER_MISSING, False,
-                            "qmk_driver_installer is missing from this flasher.")
-    drivers = os.path.abspath(drivers_txt or bundle.drivers_txt())
-    params = '--all --force "%s"' % drivers
-    status, code = elevate(installer, params, os.path.dirname(drivers))
-    if status == ELEVATE_DECLINED:
-        return DriverResult(DRIVER_DECLINED, False)
-    if status != ELEVATE_RAN:
-        return DriverResult(DRIVER_FAILED, False,
-                            "the installer could not start (error %s)" % code)
-    ready = driver_ready(dfu=dfu, runner=runner)
-    if code != 0:
-        return DriverResult(DRIVER_FAILED, ready, "the installer exited with code %s" % code)
-    return DriverResult(DRIVER_INSTALLED, ready)
 
 
 def self_command(args: List[str]) -> Tuple[str, str, str]:

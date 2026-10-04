@@ -15,7 +15,9 @@ folder itself first, then in its bin/ subfolder.
 ``assets/`` (the key-hold pictures) sits beside ``vendor/`` in both layouts.
 
 A firmware file is used only when its SHA-256 equals the one SHA256SUMS.txt
-lists for it.
+lists for it. The files the elevated helper runs, or hands to what it runs, are
+pinned here too (``PINNED``: the same pins as vendor/fetch_vendor.py and the
+drivers.txt in vendor/; tests/test_vendor.py keeps them in step).
 """
 from __future__ import annotations
 
@@ -29,6 +31,15 @@ from pathlib import Path
 from typing import Dict, Optional
 
 SUMS_FILE = "SHA256SUMS.txt"
+DRIVER_INSTALLER = "qmk_driver_installer.exe"
+DRIVERS_TXT = "drivers.txt"
+
+#: SHA-256 of the files the elevated helper copies to its administrators-only
+#: folder before it runs them (adminhelper.py, admindir.py).
+PINNED: Dict[str, str] = {
+    DRIVER_INSTALLER: "ccd78a40e3db74a189f42e3eab93463ef6c214c4f928b586992d70863b094431",
+    DRIVERS_TXT: "111dbe6fdc305c00bcb588885b50850d9288332ce5d59fbf60f0407992ed0f70",
+}
 _IMAGE_RE = {
     "kb16": re.compile(r"^tunlstack-kb16-(.+)\.bin$"),
     "cv11": re.compile(r"^tunlstack-cv11-(.+)\.uf2$"),
@@ -86,11 +97,11 @@ def dfu_util(vendor: Optional[str] = None) -> Optional[str]:
 
 
 def driver_installer(vendor: Optional[str] = None) -> Optional[str]:
-    return _program("qmk_driver_installer.exe", vendor)
+    return _program(DRIVER_INSTALLER, vendor)
 
 
 def drivers_txt(vendor: Optional[str] = None) -> str:
-    return str(vendor_dir(vendor) / "drivers.txt")
+    return str(vendor_dir(vendor) / DRIVERS_TXT)
 
 
 def sha256_bytes(data: bytes) -> str:
