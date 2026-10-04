@@ -79,6 +79,26 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
+class _SafeOut:
+    """The output, where a failed write is dropped: no output (a windowed
+    program with nowhere to write) never stops the command or its exit code."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self._stream.write(text)
+        except (AttributeError, OSError, ValueError):
+            return 0
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def _print_step(out: Any, step: C.Step) -> None:
     if step.id == "write" and step.progress not in (None, 0.0):
         out.write("   %s\n" % step.body)
@@ -170,7 +190,7 @@ def main(argv: Optional[List[str]] = None, ports: Any = None, out: Any = None,
             stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    out = out or sys.stdout
+    out = _SafeOut(sys.stdout if out is None else out)
     stdin = sys.stdin if stdin is None else stdin
     try:
         args = _parser().parse_args(argv)

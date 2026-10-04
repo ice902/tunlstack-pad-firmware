@@ -180,7 +180,10 @@ class Controller:
     def _emit(self, run: Optional[_Run], step: Step) -> Step:
         if run is not None:
             run.trace.append(step.id)
-        self.on_step(step)
+        try:
+            self.on_step(step)
+        except Exception:  # noqa: BLE001 - showing a step must never stop the flow
+            pass
         return step
 
     # -- survey / startup ----------------------------------------------------
