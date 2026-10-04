@@ -56,12 +56,16 @@ When the window says "Done", the firmware is on. Your keys light up whenever
 TUNLstack is running. You do not need to change anything in TUNLstack.
 
 Before the first flash, the flasher saves what it needs to undo it, in
-`Documents\TUNLstack pad backups`:
+`%LOCALAPPDATA%\TUNLstack Pad Flasher\backups` (on most PCs,
+`C:\Users\<your name>\AppData\Local\TUNLstack Pad Flasher\backups`). The "Done"
+screen shows the folder.
 
 - **CV11:** a copy of the firmware that was on the pad.
 - **KB16:** a note of which original DOIO firmware was on the pad.
 
-Keep that folder. You need it to restore a CV11.
+Keep that folder. You need it to restore a CV11. Earlier test builds of the
+flasher saved to `Documents\TUNLstack pad backups`; the flasher still
+reads backups there, and never changes or deletes them.
 
 ## Updating
 
@@ -76,7 +80,7 @@ Run the flasher and click **Restore original**.
 - **KB16:** the flasher downloads DOIO's original firmware and checks its SHA-256
   fingerprint before writing it. This step needs an internet connection.
 - **CV11:** the flasher writes back the copy it saved before your first flash, from
-  `Documents\TUNLstack pad backups`. YMDK does not publish the original firmware, so
+  its backups folder (above). YMDK does not publish the original firmware, so
   without that backup the flasher cannot restore a CV11.
 
 After restoring, your pad works with VIA or Vial as it did before.

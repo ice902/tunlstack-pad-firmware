@@ -97,8 +97,12 @@ class FakePorts:
         self.clock = 0.0
         self.key_holds = 0
         self.calls = []
-        self.backups = backup.BackupStore(os.path.join(self.tmp, "Documents", backup.DIRNAME),
-                                          clock=lambda: datetime(2026, 10, 3, 12, 0, 0))
+        # new backups in the app-data folder; the Documents one earlier builds used
+        self.backup_folder = os.path.join(self.tmp, "state", backup.BACKUPS_DIRNAME)
+        self.legacy_backup_folder = os.path.join(self.tmp, "Documents", backup.DIRNAME)
+        self.backups = backup.BackupStore(self.backup_folder,
+                                          clock=lambda: datetime(2026, 10, 3, 12, 0, 0),
+                                          legacy=[self.legacy_backup_folder])
         self.journal = backup.Journal(os.path.join(self.tmp, "state", "in-progress.json"),
                                       clock=lambda: 1000.0 + self.clock)
         fw = os.path.join(self.tmp, "fw")

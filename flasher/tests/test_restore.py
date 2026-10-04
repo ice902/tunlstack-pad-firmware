@@ -142,6 +142,26 @@ def test_cv11_restore_without_backup(tmp_path):
         restore.cv11_image(_store(tmp_path))
 
 
+def test_cv11_restore_reads_the_backup_an_earlier_build_left_in_documents(tmp_path):
+    old = backup.BackupStore(tmp_path / "Documents" / "TUNLstack pad backups", clock=lambda: T1)
+    saved = _cv11_backup(old, tmp_path, b"the original", T1)
+    store = backup.BackupStore(tmp_path / "state" / "backups", legacy=[old.folder])
+    img = restore.cv11_image(store)
+    assert img.path == saved and img.sha256 == hashlib.sha256(b"the original").hexdigest()
+    kb16 = backup.BackupStore(tmp_path / "state" / "backups", legacy=[old.folder])
+    old.backup_kb16("D010:1601")
+    assert kb16.kb16_stock_id() == "D010:1601"
+
+
+def test_cv11_restore_without_backup_says_where_it_looked(tmp_path):
+    store = backup.BackupStore(tmp_path / "new", legacy=[tmp_path / "old"])
+    with pytest.raises(restore.RestoreError) as err:
+        restore.cv11_image(store)
+    text = str(err.value)
+    assert str(tmp_path / "new") in text and str(tmp_path / "old") in text
+    assert text.endswith(restore.NOTHING_WRITTEN)
+
+
 def test_file_image_checks_type(tmp_path):
     uf2 = tmp_path / "mine.uf2"
     uf2.write_bytes(b"UF2\n" + b"\0" * 508)

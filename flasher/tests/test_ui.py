@@ -176,7 +176,8 @@ def test_stock_pad_flash_as_the_window_shows_it(tmp_path, pad):
     # only the confirm step and the last card carry buttons while a flow runs
     with_buttons = [v.step_id for v in views if v.buttons]
     assert with_buttons == ["confirm", "done"]
-    assert views[-1].final and views[-1].body == DONE_TEXT
+    assert views[-1].final and views[-1].body.startswith(DONE_TEXT)
+    assert "saved in this folder:" in views[-1].body       # first flash: where the backup is
 
 
 def test_ours_update_via_boot_command_shows_no_picture(tmp_path):

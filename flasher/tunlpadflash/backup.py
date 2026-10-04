@@ -1,8 +1,14 @@
 """What the flasher saves before the FIRST flash of a stock pad, so it can be undone.
 
-Folder: ``Documents\\TUNLstack pad backups`` (found through the Documents
-known-folder id, so a moved Documents folder is honoured). It is outside the
-flasher, so it survives deleting the program.
+Folder: ``TUNLstack Pad Flasher\\backups`` in the user's local app-data folder
+(found through its known-folder id, as the unfinished-flash note is). It is
+outside the flasher, so it survives deleting the program. Windows Security's
+ransomware protection (Controlled folder access) guards Documents, not this
+folder: there it blocks a program it doesn't know, and this one is unsigned.
+
+Earlier builds of the flasher saved to ``Documents\\TUNLstack pad backups``. That
+folder is still read, never written, moved or deleted: a backup in either
+folder counts, and the newest one is used.
 
 CV11  ``cv11-original-<stamp>.uf2`` - CURRENT.UF2 copied off the pad's
       flashing-mode drive (the only place that image can be read) - plus
@@ -15,14 +21,15 @@ KB16  ``kb16-original-<stamp>.json`` = {"stock_id": "D010:1601"}.
 A backup is taken only when none exists for that pad, and files are created
 exclusively, so a backup is never overwritten.
 
-The unfinished-flash note (``Journal``) lives in the user's local app-data
-folder: written just before a write starts, cleared once the pad answers
-afterwards. It is what lets a later run offer "finish" for a pad that is
-still in flashing mode.
+The unfinished-flash note (``Journal``) lives in the same app-data folder:
+written just before a write starts, cleared once the pad answers afterwards.
+It is what lets a later run offer "finish" for a pad that is still in
+flashing mode.
 """
 from __future__ import annotations
 
 import ctypes
+import errno
 import json
 import os
 import time
@@ -34,10 +41,11 @@ from typing import Any, Callable, List, Optional
 
 from . import bundle
 
-DIRNAME = "TUNLstack pad backups"
+DIRNAME = "TUNLstack pad backups"          # the old folder, in Documents: read only
 FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 FOLDERID_LOCAL_APPDATA = "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"
 STATE_DIRNAME = "TUNLstack Pad Flasher"
+BACKUPS_DIRNAME = "backups"
 JOURNAL_NAME = "in-progress.json"
 JOURNAL_MAX_AGE_S = 24 * 3600
 
@@ -45,8 +53,33 @@ KB16_STOCK_IDS = ("D010:1601",)
 CURRENT_FILE = "CURRENT.UF2"
 
 
+# Why a backup couldn't be made (BackupError.kind): the person's next step differs.
+BLOCKED = "blocked"      # Windows refused the write (e.g. its ransomware protection)
+FULL = "full"            # the disk is full
+READ = "read"            # the pad's firmware couldn't be read off its drive
+OTHER = "other"
+
+_ERROR_ACCESS_DENIED = 5
+_DISK_FULL_ERRORS = (39, 112)       # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+
+
 class BackupError(Exception):
     """The backup could not be made. Nothing gets written to the pad."""
+
+    def __init__(self, message: str, kind: str = OTHER) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _write_failure(exc: OSError) -> BackupError:
+    winerror = getattr(exc, "winerror", None)
+    if isinstance(exc, PermissionError) or winerror == _ERROR_ACCESS_DENIED:
+        kind = BLOCKED
+    elif exc.errno == errno.ENOSPC or winerror in _DISK_FULL_ERRORS:
+        kind = FULL
+    else:
+        kind = OTHER
+    return BackupError(str(exc), kind)
 
 
 class _GUID(ctypes.Structure):
@@ -97,13 +130,32 @@ def documents_dir(api: Any = None) -> str:
     return known_folder(FOLDERID_DOCUMENTS, api)
 
 
-def backup_dir(documents: Optional[str] = None, api: Any = None) -> str:
+def state_dir(local_appdata: Optional[str] = None, api: Any = None) -> str:
+    """The flasher's own folder in local app data: backups, the note, the log."""
+    base = local_appdata or known_folder(FOLDERID_LOCAL_APPDATA, api)
+    return os.path.join(base, STATE_DIRNAME)
+
+
+def backup_dir(local_appdata: Optional[str] = None, api: Any = None) -> str:
+    """Where new backups go."""
+    return os.path.join(state_dir(local_appdata, api), BACKUPS_DIRNAME)
+
+
+def legacy_backup_dir(documents: Optional[str] = None, api: Any = None) -> str:
+    """Where earlier builds of the flasher saved backups. Read, never written."""
     return os.path.join(documents or documents_dir(api), DIRNAME)
 
 
+def legacy_backup_dirs(api: Any = None) -> List[str]:
+    """The old folder, when Windows can say where Documents is; else none."""
+    try:
+        return [legacy_backup_dir(api=api)]
+    except OSError:
+        return []
+
+
 def journal_path(local_appdata: Optional[str] = None, api: Any = None) -> str:
-    base = local_appdata or known_folder(FOLDERID_LOCAL_APPDATA, api)
-    return os.path.join(base, STATE_DIRNAME, JOURNAL_NAME)
+    return os.path.join(state_dir(local_appdata, api), JOURNAL_NAME)
 
 
 def _stamp(now: datetime) -> str:
@@ -118,11 +170,31 @@ def _create_exclusive(path: Path, data: bytes) -> None:
 
 
 class BackupStore:
-    """The backups folder. ``clock`` returns a datetime (tests pin it)."""
+    """The backups folder (new backups go to ``folder``) and the older folders
+    that are still read (``legacy``). ``clock`` returns a datetime (tests pin it)."""
 
-    def __init__(self, folder: Any, clock: Callable[[], datetime] = datetime.now) -> None:
+    def __init__(self, folder: Any, clock: Callable[[], datetime] = datetime.now,
+                 legacy: Any = ()) -> None:
         self.folder = Path(folder)
+        self.legacy = tuple(Path(p) for p in legacy if Path(p) != Path(folder))
         self.clock = clock
+
+    @property
+    def folders(self) -> List[Path]:
+        """Every folder a backup is looked for in, the current one first."""
+        return [self.folder] + list(self.legacy)
+
+    def _found(self, pattern: str) -> List[Path]:
+        """The matching files in every folder, newest first (each name carries
+        the time it was saved)."""
+        hits: List[Path] = []
+        for folder in self.folders:
+            try:
+                if folder.is_dir():
+                    hits += folder.glob(pattern)
+            except OSError:
+                continue
+        return sorted(hits, key=lambda p: p.name, reverse=True)
 
     def _free_name(self, prefix: str, suffix: str) -> Path:
         base = "%s-%s" % (prefix, _stamp(self.clock()))
@@ -136,9 +208,7 @@ class BackupStore:
     # -- KB16 --------------------------------------------------------------
 
     def _kb16_records(self) -> List[Path]:
-        if not self.folder.is_dir():
-            return []
-        return sorted(self.folder.glob("kb16-original-*.json"), reverse=True)
+        return self._found("kb16-original-*.json")
 
     def kb16_stock_id(self) -> Optional[str]:
         """The stock id in the newest readable KB16 note, or None."""
@@ -163,15 +233,13 @@ class BackupStore:
             path = self._free_name("kb16-original", ".json")
             _create_exclusive(path, (json.dumps({"stock_id": stock_id}) + "\n").encode("utf-8"))
         except OSError as exc:
-            raise BackupError(str(exc)) from exc
+            raise _write_failure(exc) from exc
         return str(path)
 
     # -- CV11 --------------------------------------------------------------
 
     def _cv11_images(self) -> List[Path]:
-        if not self.folder.is_dir():
-            return []
-        return sorted((p for p in self.folder.glob("cv11-original-*.uf2")), reverse=True)
+        return self._found("cv11-original-*.uf2")
 
     @staticmethod
     def _sidecar(path: Path) -> Path:
@@ -202,9 +270,9 @@ class BackupStore:
             with open(src, "rb") as fh:
                 data = fh.read()
         except OSError as exc:
-            raise BackupError("couldn't read %s: %s" % (CURRENT_FILE, exc)) from exc
+            raise BackupError("couldn't read %s: %s" % (CURRENT_FILE, exc), READ) from exc
         if not data:
-            raise BackupError("%s on the pad is empty" % CURRENT_FILE)
+            raise BackupError("%s on the pad is empty" % CURRENT_FILE, READ)
         digest = bundle.sha256_bytes(data)
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -215,7 +283,7 @@ class BackupStore:
             _create_exclusive(self._sidecar(path),
                               ("%s  %s\n" % (digest, path.name)).encode("utf-8"))
         except OSError as exc:
-            raise BackupError(str(exc)) from exc
+            raise _write_failure(exc) from exc
         return str(path)
 
     def has_backup(self, pad: str) -> bool:

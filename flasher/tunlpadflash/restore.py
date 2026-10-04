@@ -6,7 +6,8 @@ KB16  DOIO publishes its images. The backup note says which one the pad had;
       (D010:1601). The file is downloaded from DOIO's firmware page and used
       only if its SHA-256 equals the hash pinned here. It is never re-hosted.
 CV11  YMDK publishes none, so the source is the user's own backup (newest
-      ``cv11-original-*.uf2`` whose .sha256 still matches).
+      ``cv11-original-*.uf2`` whose .sha256 still matches, in the backups
+      folder or the Documents folder earlier builds saved to: backup.py).
 --from  (command line only) any image file the user names, after a type check.
 
 Every refusal raises RestoreError with a message for the user; nothing is
@@ -88,9 +89,11 @@ def kb16_image(store, workdir: str,
 def cv11_image(store) -> RestoreImage:
     path: Optional[str] = store.newest_cv11_backup()
     if path is None:
+        folders = [str(f) for f in getattr(store, "folders", ())]
+        where = (" The flasher looked in %s." % " and in ".join(folders)) if folders else ""
         raise RestoreError(
-            "There's no backup of this CV11's original firmware in Documents\\TUNLstack "
-            "pad backups (or it was changed since it was saved), so it can't be restored. "
+            "There's no backup of this CV11's original firmware on this PC (or it was "
+            "changed since it was saved), so it can't be restored." + where + " "
             + NOTHING_WRITTEN)
     return RestoreImage(pad="cv11", path=path, sha256=bundle.sha256_file(path),
                         source=os.path.basename(path))

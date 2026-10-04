@@ -50,7 +50,8 @@ def test_stock_kb16_first_flash(tmp_path):
     assert pad.firmware == "tunl" and pad.app_ident == "D010:1601"
     assert ports.backups.kb16_stock_id() == "D010:1601"
     assert ports.journal.read() is None                    # cleared once verified
-    assert res.step.body == "Done. Your keys light up whenever TUNLstack is running."
+    assert res.step.body.startswith("Done. Your keys light up whenever TUNLstack is running.")
+    assert ports.backup_folder in res.step.body          # the backup it made: where
     key_hold = [s for s in steps if s.id == "instruct_key_hold"][0]
     assert key_hold.image == "kb16-hold" and "top-left" in key_hold.body
 
@@ -112,6 +113,50 @@ def test_existing_backup_is_never_replaced(tmp_path):
     assert res.outcome == C.DONE and "backup" not in ids(res)
     assert os.listdir(folder) == [os.path.basename(first)]
     assert ports.backups.kb16_stock_id() == "D010:1601"
+    assert res.step.body == "Done. Your keys light up whenever TUNLstack is running."
+
+
+def test_a_backup_in_the_old_documents_folder_counts(tmp_path):
+    # Earlier builds saved to Documents: that backup is used, never a second one.
+    ports, ctl, _ = make(tmp_path)
+    old = backup.BackupStore(ports.legacy_backup_folder)
+    old.backup_kb16("D010:1601")
+    ports.add("kb16", "stock")
+    res = ctl.run(C.FLASH)
+    assert res.outcome == C.DONE and "backup" not in ids(res)
+    assert not os.path.exists(ports.backup_folder)
+    assert "saved in this folder" not in res.step.body
+
+
+@pytest.mark.parametrize("pad,words", [
+    ("cv11", "The firmware your CV11 came with is saved in this folder:"),
+    ("kb16", "A note of which firmware your KB16 came with is saved in this folder:"),
+])
+def test_done_names_the_folder_a_new_backup_went_to(tmp_path, pad, words):
+    ports, ctl, steps = make(tmp_path)
+    ports.add(pad, "stock")
+    res = ctl.run(C.FLASH)
+    assert res.outcome == C.DONE, res.step
+    lines = res.step.body.split("\n")
+    assert lines[0] == "Done. Your keys light up whenever TUNLstack is running."
+    assert words in lines and lines[lines.index(words) + 1] == ports.backup_folder
+    saving = [st for st in steps if st.id == "backup"][0]
+    assert ports.backup_folder in saving.body
+    confirm = [st for st in steps if st.id == "confirm"][0]
+    assert "Documents" not in confirm.body and "backups folder" in confirm.body
+
+
+def test_done_names_the_folder_after_a_retry_too(tmp_path):
+    # The backup was made by the attempt that failed; the retry that finishes
+    # the job still says where it is.
+    ports, ctl, _ = make(tmp_path)
+    ports.add("cv11", "stock")
+    ports.copy_ok = False
+    assert ctl.run(C.FLASH).step.id == "write_failed"
+    ports.copy_ok = True
+    res = ctl.retry()
+    assert res.outcome == C.DONE, res.step
+    assert ports.backup_folder in res.step.body
 
 
 # -- identity: wrong device means ABORT, nothing written ------------------------------
@@ -310,11 +355,55 @@ def test_cv11_backup_failure_writes_nothing(tmp_path):
     ports.add("cv11", "stock")
 
     def boom(drive):
-        raise backup.BackupError("disk full")
+        raise backup.BackupError("disk full", backup.FULL)
     ports.backups.backup_cv11 = boom
     res = ctl.run(C.FLASH)
     assert res.step.id == "backup_failed" and ports.written() == []
     assert ports.journal.read() is None
+    assert "disk is full" in res.step.body and res.step.can_retry
+
+
+def test_a_blocked_backup_names_windows_ransomware_protection(tmp_path, monkeypatch):
+    # rc2 sitting: Controlled folder access blocked the write (event 1123) and
+    # the window blamed a full Documents folder.
+    ports, ctl, _ = make(tmp_path)
+    ports.add("cv11", "stock")
+
+    def blocked(path, data):
+        raise PermissionError(13, "Access is denied", str(path))
+    monkeypatch.setattr(backup, "_create_exclusive", blocked)
+    res = ctl.run(C.FLASH)
+    assert res.step.id == "backup_failed" and ports.written() == []
+    body = res.step.body
+    assert "ransomware protection" in body and "Controlled folder access" in body
+    assert ports.backup_folder in body
+    assert "full" not in body and "Documents" not in body
+    assert "Nothing on your pad changed." in body and res.step.can_retry
+    assert "Access is denied" in res.step.detail
+
+
+def test_a_backup_that_cant_read_the_pad_says_so(tmp_path):
+    ports, ctl, _ = make(tmp_path)
+    ports.add("cv11", "stock")
+
+    def unreadable(drive):
+        raise backup.BackupError("couldn't read CURRENT.UF2", backup.READ)
+    ports.backups.backup_cv11 = unreadable
+    res = ctl.run(C.FLASH)
+    assert res.step.id == "backup_failed" and ports.written() == []
+    assert "couldn't read the firmware off your pad" in res.step.body
+    assert "full" not in res.step.body
+
+
+def test_real_ports_save_to_app_data_and_read_documents_too(monkeypatch, tmp_path):
+    new, old = str(tmp_path / "local" / "backups"), str(tmp_path / "Documents" / "old")
+    monkeypatch.setattr(backup, "backup_dir", lambda: new)
+    monkeypatch.setattr(backup, "legacy_backup_dirs", lambda: [old])
+    store = C.RealPorts().backups
+    assert str(store.folder) == new and [str(f) for f in store.folders] == [new, old]
+    # a caller naming the folder gets exactly that folder (tests, tools)
+    named = C.RealPorts(backup_folder=str(tmp_path / "x")).backups
+    assert [str(f) for f in named.folders] == [str(tmp_path / "x")]
 
 
 def test_image_changed_before_write_is_refused(tmp_path):

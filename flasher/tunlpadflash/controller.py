@@ -70,7 +70,14 @@ HOLD_BODY = {
 }
 HOLD_SHORT = {"kb16": "hold the top-left key", "cv11": "press and hold the knob"}
 UNCHANGED = "Nothing on your pad changed."
-BACKUPS = "Documents\\TUNLstack pad backups"
+# Windows Security's "Controlled folder access" blocks programs it doesn't know
+# from writing to protected folders; the person can let this one through.
+RANSOMWARE_PROTECTION = (
+    "Windows didn't let the flasher save in %s. Windows Security's ransomware protection "
+    "can block programs it doesn't know. To let the flasher through, open Windows "
+    "Security, then Virus & threat protection, then Manage ransomware protection, then "
+    "Allow an app through Controlled folder access, and add TUNLstack Pad Flasher. Then "
+    "click Retry.")
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,7 @@ class _Run:
     resumed: bool = False
     finish_only: bool = False        # a KB16 written by an earlier run: restart it, no write
     is_retry: bool = False
+    backup_saved: Optional[str] = None   # the folder this run saved a backup in
     after: Optional[devices.Found] = None
     trace: List[str] = field(default_factory=list)
 
@@ -305,7 +313,8 @@ class Controller:
             step = self._emit(run, Step("error", "Something went wrong", body, can_retry=True,
                                         outcome=FAILED, detail=repr(exc)))
             self._retry = (_Run(action=run.action, pad=run.pad,
-                                image_override=run.image_override, is_retry=True), "detect")
+                                image_override=run.image_override, is_retry=True,
+                                backup_saved=run.backup_saved), "detect")
             return Result(FAILED, step, tuple(run.trace), run.write_started)
         return Result(DONE, self._last_step, tuple(run.trace), run.write_started)
 
@@ -315,7 +324,7 @@ class Controller:
             fresh = _Run(action=run.action, pad=run.pad or (run.app.pad if run.app else None),
                          image_override=run.image_override,
                          force_key_hold=stop.retry_kw.get("force_key_hold", run.force_key_hold),
-                         is_retry=True)
+                         is_retry=True, backup_saved=run.backup_saved)
             # detect finds a pad still in flashing mode and picks the way back in
             return fresh, "detect"
         run.trace = []
@@ -457,7 +466,8 @@ class Controller:
                     self._emit(run, Step("prepare", "Getting the original firmware",
                                          "KB16: downloading DOIO's original firmware."
                                          if pad == "kb16" else
-                                         "Reading your backup from %s." % BACKUPS))
+                                         "Reading the backup of your CV11's original "
+                                         "firmware."))
                     run.image = self.ports.restore_image(pad)
             else:
                 run.image = self.ports.firmware_image(pad)
@@ -494,7 +504,8 @@ class Controller:
             title = "%s your %s" % (verb, NAME[pad])
             body = "The flasher will put TUNLstack's firmware on your %s." % FULL_NAME[pad]
             if run.probe.kind == ping.STOCK:
-                body += (" First it saves what it needs to undo this, in %s." % BACKUPS)
+                body += (" First it saves what it needs to undo this, in a backups folder "
+                         "on this PC.")
         detail = "image: %s\nsha256: %s" % (getattr(run.image, "path", ""),
                                              getattr(run.image, "sha256", ""))
         step = self._emit(run, Step("confirm", title, body, detail=detail))
@@ -619,22 +630,37 @@ class Controller:
         pad = run.pad
         if store.has_backup(pad):
             return "identity_check"
+        folder = str(store.folder)
         self._emit(run, Step("backup", "Saving your pad's original firmware",
-                             ("Saving a copy of the firmware on your CV11 to %s." % BACKUPS)
+                             ("Saving a copy of the firmware on your CV11 in %s." % folder)
                              if pad == "cv11" else
                              ("Noting which original DOIO firmware is on your KB16, in %s."
-                              % BACKUPS)))
+                              % folder)))
         try:
             if pad == "kb16":
-                store.backup_kb16(run.app.ident)
+                saved = store.backup_kb16(run.app.ident)
             else:
-                store.backup_cv11(run.boot.path_or_drive)
+                saved = store.backup_cv11(run.boot.path_or_drive)
         except backup.BackupError as exc:
             raise _fail("backup_failed", "Couldn't save a backup",
                         "The flasher couldn't save a copy of your pad's original firmware, "
-                        "so it didn't write anything. " + UNCHANGED + " Check that your "
-                        "Documents folder isn't full, then click Retry.", detail=str(exc))
+                        "so it didn't write anything. %s %s"
+                        % (UNCHANGED, self._backup_advice(getattr(exc, "kind", None), folder)),
+                        detail=str(exc))
+        if saved:
+            run.backup_saved = os.path.dirname(saved)
         return "identity_check"
+
+    @staticmethod
+    def _backup_advice(kind: Optional[str], folder: str) -> str:
+        if kind == backup.BLOCKED:
+            return RANSOMWARE_PROTECTION % folder
+        if kind == backup.FULL:
+            return "The disk is full. Make some room on it, then click Retry."
+        if kind == backup.READ:
+            return ("The flasher couldn't read the firmware off your pad. Unplug the pad, "
+                    "plug it back in, and click Retry.")
+        return "Click Retry. If it happens again, Details shows what Windows said."
 
     def _identity_check(self, run: _Run) -> str:
         pad = run.pad
@@ -803,6 +829,14 @@ class Controller:
                     "Vial as it did before.")
         else:
             body = "Done. Your keys light up whenever TUNLstack is running."
+        if run.backup_saved:
+            if run.pad == "cv11":
+                body += ("\n\nThe firmware your CV11 came with is saved in this folder:\n%s\n"
+                         "Keep it. It's the only way to put that firmware back."
+                         % run.backup_saved)
+            else:
+                body += ("\n\nA note of which firmware your KB16 came with is saved in this "
+                         "folder:\n%s" % run.backup_saved)
         self._last_step = self._emit(run, Step("done", "Done", body, outcome=DONE))
         return None
 
@@ -812,7 +846,8 @@ class RealPorts:
 
     def __init__(self, firmware_dir: Optional[str] = None, vendor_dir: Optional[str] = None,
                  backup_folder: Optional[str] = None, journal_file: Optional[str] = None,
-                 hid_module: Any = None, owner_window: Optional[int] = None) -> None:
+                 hid_module: Any = None, owner_window: Optional[int] = None,
+                 legacy_backup_folders: Optional[List[str]] = None) -> None:
         self.firmware_dir = firmware_dir
         self.vendor_dir = vendor_dir
         # The window every administrator prompt belongs to, so Windows shows the
@@ -821,6 +856,9 @@ class RealPorts:
         self.owner_window = owner_window
         self._hid = hid_module
         self._backup_folder = backup_folder
+        # Earlier builds saved to Documents: read there too (only by default;
+        # a caller that names the backup folder names every folder).
+        self._legacy_backup_folders = legacy_backup_folders
         self._journal_file = journal_file
         self._backups = None
         self._journal = None
@@ -829,7 +867,11 @@ class RealPorts:
     @property
     def backups(self) -> backup.BackupStore:
         if self._backups is None:
-            self._backups = backup.BackupStore(self._backup_folder or backup.backup_dir())
+            legacy = self._legacy_backup_folders
+            if legacy is None:
+                legacy = [] if self._backup_folder else backup.legacy_backup_dirs()
+            self._backups = backup.BackupStore(self._backup_folder or backup.backup_dir(),
+                                               legacy=legacy)
         return self._backups
 
     @property
