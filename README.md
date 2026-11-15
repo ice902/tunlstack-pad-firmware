@@ -34,7 +34,7 @@ stops before changing anything.
 ## Flash your pad in 4 steps
 
 1. **Download** `TUNLstack-Pad-Flasher.exe` from the latest release:
-   `<repo-url>/releases/latest`
+   `https://github.com/ice902/tunlstack-pad-firmware/releases/latest`
 2. **Plug in your pad and run the file.**
 3. **If Windows shows "Windows protected your PC":** click **More info**, then
    **Run anyway**. Windows shows this because the flasher is not code-signed.
