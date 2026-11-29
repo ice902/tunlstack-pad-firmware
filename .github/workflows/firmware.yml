@@ -136,16 +136,16 @@ jobs:
           path: ${{ runner.temp }}/released
 
       - name: Rebuild from the archive alone, offline
-        # An unreachable proxy makes any network fetch fail instead of quietly working.
         env:
-          http_proxy: http://127.0.0.1:9
-          https_proxy: http://127.0.0.1:9
-          HTTP_PROXY: http://127.0.0.1:9
-          HTTPS_PROXY: http://127.0.0.1:9
-          ALL_PROXY: http://127.0.0.1:9
           RELEASED: ${{ runner.temp }}/released
           REBUILD: ${{ runner.temp }}/rebuild
         run: |
+          # An unreachable proxy makes any network fetch fail instead of quietly
+          # working. Set here, not under env: a workflow's env names ignore case,
+          # so it cannot hold both http_proxy and HTTP_PROXY.
+          export http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
+          export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+          export ALL_PROXY=http://127.0.0.1:9
           mkdir -p "$REBUILD"
           tar -xzf "build/out/tunlstack-pad-firmware-$VERSION-source.tar.gz" -C "$REBUILD"
           cd "$REBUILD/tunlstack-pad-firmware-$VERSION"
