@@ -50,7 +50,7 @@ def test_stock_kb16_first_flash(tmp_path):
     assert pad.firmware == "tunl" and pad.app_ident == "D010:1601"
     assert ports.backups.kb16_stock_id() == "D010:1601"
     assert ports.journal.read() is None                    # cleared once verified
-    assert res.step.body.startswith("Done. Your keys light up whenever TUNLstack is running.")
+    assert res.step.body.startswith("Done. Your keys light up whenever TUNLstack 1.0.1 or later is running.")
     assert ports.backup_folder in res.step.body          # the backup it made: where
     key_hold = [s for s in steps if s.id == "instruct_key_hold"][0]
     assert key_hold.image == "kb16-hold" and "top-left" in key_hold.body
@@ -113,7 +113,7 @@ def test_existing_backup_is_never_replaced(tmp_path):
     assert res.outcome == C.DONE and "backup" not in ids(res)
     assert os.listdir(folder) == [os.path.basename(first)]
     assert ports.backups.kb16_stock_id() == "D010:1601"
-    assert res.step.body == "Done. Your keys light up whenever TUNLstack is running."
+    assert res.step.body == "Done. Your keys light up whenever TUNLstack 1.0.1 or later is running."
 
 
 def test_a_backup_in_the_old_documents_folder_counts(tmp_path):
@@ -138,7 +138,7 @@ def test_done_names_the_folder_a_new_backup_went_to(tmp_path, pad, words):
     res = ctl.run(C.FLASH)
     assert res.outcome == C.DONE, res.step
     lines = res.step.body.split("\n")
-    assert lines[0] == "Done. Your keys light up whenever TUNLstack is running."
+    assert lines[0] == "Done. Your keys light up whenever TUNLstack 1.0.1 or later is running."
     assert words in lines and lines[lines.index(words) + 1] == ports.backup_folder
     saving = [st for st in steps if st.id == "backup"][0]
     assert ports.backup_folder in saving.body

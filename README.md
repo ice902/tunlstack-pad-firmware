@@ -5,8 +5,9 @@ program that puts it on your pad for you.
 
 ## What it does
 
-With this firmware on your pad, the TUNLstack app can light each key in the colour
-of one of your chats while TUNLstack is running.
+With this firmware on your pad, TUNLstack 1.0.1 or later can light each key in the
+colour of one of your chats while TUNLstack is running. Older versions of TUNLstack
+do not light the keys.
 
 The app does the work. The firmware only shows what TUNLstack tells it to show.
 When TUNLstack is not running, the keys glow a dim, slowly breathing blue.
@@ -53,7 +54,8 @@ stops before changing anything.
    - **CV11:** at the end, it asks you to unplug the pad and plug it back in once.
 
 When the window says "Done", the firmware is on. Your keys light up whenever
-TUNLstack is running. You do not need to change anything in TUNLstack.
+TUNLstack 1.0.1 or later is running. You do not need to change anything in
+TUNLstack.
 
 Before the first flash, the flasher saves what it needs to undo it, in
 `%LOCALAPPDATA%\TUNLstack Pad Flasher\backups` (on most PCs,
@@ -106,8 +108,9 @@ After restoring, your pad works with VIA or Vial as it did before.
 - **Your security software warns about the USB driver.** The driver installer
   creates its own certificate on your PC to install the driver. Some security
   software flags this.
-- **The keys do not light up.** Make sure TUNLstack is running. Unplug the pad and
-  plug it back in once.
+- **The keys do not light up.** Make sure TUNLstack 1.0.1 or later is running.
+  TUNLstack shows its version on Settings ▸ About. Unplug the pad and plug it back
+  in once.
 - **Asking for help.** The flasher keeps a short log of what it did, `flasher.log`,
   in `%LOCALAPPDATA%\TUNLstack Pad Flasher`. It holds no file paths and no user
   name. Attach it when you ask for help.

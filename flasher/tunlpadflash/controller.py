@@ -939,7 +939,7 @@ class Controller:
             body = ("Done. Your pad has its original firmware again. It works with VIA or "
                     "Vial as it did before.")
         else:
-            body = "Done. Your keys light up whenever TUNLstack is running."
+            body = "Done. Your keys light up whenever TUNLstack 1.0.1 or later is running."
         if run.backup_saved:
             if run.pad == "cv11":
                 body += ("\n\nThe firmware your CV11 came with is saved in this folder:\n%s\n"

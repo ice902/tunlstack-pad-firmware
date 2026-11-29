@@ -53,7 +53,7 @@ def test_flash_yes_done(world):
     world.add("kb16", "stock")
     code, text = run(world, "--flash", "--yes")
     assert code == cli.EXIT_OK
-    assert "Done. Your keys light up whenever TUNLstack is running." in text
+    assert "Done. Your keys light up whenever TUNLstack 1.0.1 or later is running." in text
     assert "top-left" in text
 
 

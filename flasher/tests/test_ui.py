@@ -12,7 +12,7 @@ from tunlpadflash import controller as C
 from tunlpadflash import ui
 
 FLASHER = Path(__file__).resolve().parents[1]
-DONE_TEXT = "Done. Your keys light up whenever TUNLstack is running."
+DONE_TEXT = "Done. Your keys light up whenever TUNLstack 1.0.1 or later is running."
 
 
 def labels(view):
