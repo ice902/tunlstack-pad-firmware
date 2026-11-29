@@ -159,13 +159,14 @@ bash build/build.sh --offline qmk_firmware
 
 Set `VERSION=<version>` to name the output files as the release does (the default
 is `dev`). The release also attaches the source code of the two programs the
-flasher carries. See [`NOTICE.md`](NOTICE.md).
+flasher carries and of the libusb library dfu-util uses. See
+[`NOTICE.md`](NOTICE.md).
 
 **The flasher.** Its source is `flasher/` (Python 3.11, standard library only).
 `python flasher/vendor/fetch_vendor.py` downloads the two programs it carries
-(dfu-util and `qmk_driver_installer`) and their source code from their official
-release pages, refusing any file whose SHA-256 differs from the pins in
-[`NOTICE.md`](NOTICE.md). `python -m PyInstaller flasher/tunlpadflash.spec` then
+(dfu-util and `qmk_driver_installer`), the libusb library dfu-util uses, and their
+source code from their official release pages, refusing any file whose SHA-256
+differs from the pins in [`NOTICE.md`](NOTICE.md). `python -m PyInstaller flasher/tunlpadflash.spec` then
 builds `TUNLstack-Pad-Flasher.exe`, with the firmware files from `build/out/`
 inside. From a checkout, `python -m tunlpadflash` (run in `flasher/`) opens the
 same window, and `python -m tunlpadflash --list` lists your pads from the command
@@ -185,6 +186,10 @@ so it accepts firmware you build yourself.
   `MT.KEY` appears. Copy your `.uf2` file onto it.
 
 ## Licence
+
+This repository's own files are Copyright 2026 aioLABS Limited. Parts written by
+others keep their own copyright notices, in the files' headers and in
+[`NOTICE.md`](NOTICE.md).
 
 GPL-3.0. See [`LICENSE`](LICENSE). Third-party parts and their licences, including
 the BSD-2-Clause notice for the CV11 board files (Copyright (c) 2026 Assaf Gordon),

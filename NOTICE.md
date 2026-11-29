@@ -1,7 +1,11 @@
 # Third-party notices
 
-This repository's own files are licensed under the GNU General Public License,
-version 3 (GPL-3.0). The full text is in [`LICENSE`](LICENSE).
+This repository's own files are Copyright 2026 aioLABS Limited.
+
+They are licensed under the GNU General Public License, version 3 (GPL-3.0), except
+where a file's header names another licence: some files are GPL version 2 or later,
+and the company's changes to the CV11 board files are BSD-2-Clause, like the files
+they change. The full text of GPL-3.0 is in [`LICENSE`](LICENSE).
 
 Each release publishes a flasher program and two firmware files. They are built
 from this repository together with the third-party software listed below. For each
