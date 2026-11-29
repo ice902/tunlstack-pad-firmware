@@ -166,8 +166,9 @@ flasher carries and of the libusb library dfu-util uses. See
 `python flasher/vendor/fetch_vendor.py` downloads the two programs it carries
 (dfu-util and `qmk_driver_installer`), the libusb library dfu-util uses, and their
 source code from their official release pages, refusing any file whose SHA-256
-differs from the pins in [`NOTICE.md`](NOTICE.md). `python -m PyInstaller flasher/tunlpadflash.spec` then
-builds `TUNLstack-Pad-Flasher.exe`, with the firmware files from `build/out/`
+differs from the pins in [`NOTICE.md`](NOTICE.md).
+`python -m PyInstaller flasher/tunlpadflash.spec` then builds
+`TUNLstack-Pad-Flasher.exe`, with the firmware files from `build/out/`
 inside. From a checkout, `python -m tunlpadflash` (run in `flasher/`) opens the
 same window, and `python -m tunlpadflash --list` lists your pads from the command
 line. The program takes the same arguments (`TUNLstack-Pad-Flasher.exe --list`);
