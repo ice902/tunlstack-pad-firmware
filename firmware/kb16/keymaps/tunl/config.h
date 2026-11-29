@@ -1,4 +1,4 @@
-// Copyright 2026 The TUNLstack pad firmware authors
+// Copyright 2026 aioLABS Limited
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // TUNLstack macropad — keymap-level overrides for the DOIO KB16 rev2.

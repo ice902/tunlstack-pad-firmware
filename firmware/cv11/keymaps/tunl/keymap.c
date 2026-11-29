@@ -1,4 +1,4 @@
-/* Copyright 2026 The TUNLstack pad firmware authors — TUNLstack macropad firmware v2 (CV11, Tier B)
+/* Copyright 2026 aioLABS Limited — TUNLstack macropad firmware v2 (CV11, Tier B)
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
