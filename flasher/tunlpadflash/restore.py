@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -62,9 +63,28 @@ def fetch(url: str, timeout: float = DOWNLOAD_TIMEOUT_S) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "TUNLstack-Pad-Flasher"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = resp.read(MAX_IMAGE_BYTES + 1)
+        encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
     if len(data) > MAX_IMAGE_BYTES:
         raise OSError("the download is larger than any KB16 firmware")
+    if encoding in ("gzip", "x-gzip"):
+        # Some servers send the file gzip-compressed whatever the request asks
+        # for; the pinned hash is of the unpacked file. Any other encoding is
+        # left as it came, and the pin check refuses it.
+        data = _gunzip_bounded(data)
     return data
+
+
+def _gunzip_bounded(data: bytes) -> bytes:
+    unpacker = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = unpacker.decompress(data, MAX_IMAGE_BYTES + 1)
+    except zlib.error as exc:
+        raise OSError("the download is not valid gzip") from exc
+    if len(out) > MAX_IMAGE_BYTES:
+        raise OSError("the download is larger than any KB16 firmware")
+    if not unpacker.eof:
+        raise OSError("the download is cut short")
+    return out
 
 
 def kb16_image(store, workdir: str,

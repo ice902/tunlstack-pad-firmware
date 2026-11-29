@@ -1,4 +1,5 @@
 """restore.py: where the original firmware comes from, and every refusal."""
+import gzip
 import hashlib
 import os
 from datetime import datetime
@@ -124,6 +125,71 @@ def test_kb16_restore_download_failure_is_retryable(tmp_path):
     with pytest.raises(restore.RestoreError) as err:
         restore.kb16_image(_store(tmp_path, "D010:1601"), str(tmp_path / "w"), fetcher)
     assert err.value.retry and "internet" in str(err.value)
+
+
+class _Response:
+    """What urlopen hands fetch(): a body and its headers."""
+    def __init__(self, body, encoding=None):
+        self.body = body
+        self.headers = {"Content-Encoding": encoding} if encoding else {}
+
+    def read(self, n):
+        return self.body[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _serve(monkeypatch, body, encoding=None):
+    monkeypatch.setattr(restore.urllib.request, "urlopen",
+                        lambda req, timeout=None: _Response(body, encoding))
+
+
+def test_fetch_unpacks_a_gzip_encoded_download_so_the_pin_passes(tmp_path, monkeypatch):
+    # DOIO's server sends the image gzip-compressed even when asked not to;
+    # the pinned hash is of the unpacked file.
+    data = b"doio stock image" * 500
+    _doio(monkeypatch, data)
+    _serve(monkeypatch, gzip.compress(data), "gzip")
+    img = restore.kb16_image(_store(tmp_path), str(tmp_path / "w"), restore.fetch)
+    assert Path(img.path).read_bytes() == data
+    assert img.sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_fetch_refuses_a_gzip_download_that_unpacks_past_the_limit(monkeypatch):
+    bomb = gzip.compress(b"\0" * (restore.MAX_IMAGE_BYTES + 1))
+    assert len(bomb) < restore.MAX_IMAGE_BYTES
+    _serve(monkeypatch, bomb, "gzip")
+    with pytest.raises(OSError, match="larger"):
+        restore.fetch(restore.DOIO_BASE_URL + "kb16-01_v2.bin")
+
+
+def test_fetch_returns_a_plain_download_unchanged(monkeypatch):
+    body = gzip.compress(b"looks like gzip, sent as is")
+    _serve(monkeypatch, body)
+    assert restore.fetch(restore.DOIO_BASE_URL + "kb16-01_v2.bin") == body
+    _serve(monkeypatch, b"compressed some other way", "br")
+    assert restore.fetch(restore.DOIO_BASE_URL + "kb16-01_v2.bin") == b"compressed some other way"
+
+
+@pytest.mark.parametrize("body", [
+    gzip.compress(b"doio stock image" * 500)[:-20],      # cut short
+    b"\x1f\x8b\x08\x00 not gzip at all",                 # garbled
+])
+def test_a_truncated_or_garbled_gzip_download_is_refused_and_nothing_written(
+        tmp_path, monkeypatch, body):
+    _doio(monkeypatch, b"doio stock image" * 500)
+    _serve(monkeypatch, body, "gzip")
+    with pytest.raises(OSError):
+        restore.fetch(restore.DOIO_BASE_URL + "kb16-01_v2.bin")
+    work = tmp_path / "w"
+    with pytest.raises(restore.RestoreError) as err:
+        restore.kb16_image(_store(tmp_path), str(work), restore.fetch)
+    assert err.value.retry
+    assert not work.exists() or os.listdir(work) == []
 
 
 def _cv11_backup(store, tmp_path, data, when):
