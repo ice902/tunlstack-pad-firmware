@@ -1,6 +1,8 @@
 /* Copyright 2022 DOIO
  * Copyright 2022 HorrorTroll <https://github.com/HorrorTroll>
  * Copyright 2026 aioLABS Limited — TUNLstack macropad firmware v2
+ * Changed by aioLABS Limited from QMK's keyboards/doio/kb16/keymaps/default/keymap.c
+ * between 2026-08-15 and 2026-08-27; later changes are dated in this repository's history.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
